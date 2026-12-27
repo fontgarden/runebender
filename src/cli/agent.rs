@@ -747,14 +747,60 @@ pub(super) fn agent_call_value(
         return docs_search(args.get("query").and_then(|v| v.as_str()).unwrap_or(""));
     }
     if name == "design_context" {
-        let wanted = args.get("layer").and_then(|v| v.as_str());
-        let files: Vec<_> = runebender::automation::context::load(Some(font))
+        let wanted = match args.get("layer") {
+            None => None,
+            Some(value) => match value.as_str() {
+                Some(layer) => Some(layer),
+                None => return json!({"ok": false, "error": "layer must be a string"}),
+            },
+        };
+        let explicit_script = match args.get("script") {
+            None => None,
+            Some(value) => match value.as_str() {
+                Some(script) => Some(script),
+                None => return json!({"ok": false, "error": "script must be a string"}),
+            },
+        };
+        let loaded = match load_master_project(font, None) {
+            Ok((project, _, _, _)) => runebender::automation::context::load_for_project(
+                Some(font),
+                &project,
+                explicit_script,
+            ),
+            Err(_) => {
+                let scripts = match explicit_script {
+                    Some(raw) if !raw.trim().eq_ignore_ascii_case("auto") => {
+                        runebender::automation::script_context::resolve_explicit_scripts(raw)
+                    }
+                    _ => Ok(vec!["latn"]),
+                };
+                scripts.map(|scripts| {
+                    let cache_dir =
+                        runebender::automation::script_context::default_script_cache_dir();
+                    let personal = runebender::automation::context::personal_dirs();
+                    runebender::automation::context::load_with_scripts(
+                        Some(font),
+                        &scripts,
+                        cache_dir.as_deref(),
+                        &personal,
+                    )
+                })
+            }
+        };
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => return json!({ "ok": false, "error": error }),
+        };
+        let files: Vec<_> = loaded
+            .files
             .into_iter()
             .filter(|file| wanted.is_none_or(|layer| file.layer.name() == layer))
             .collect();
         return json!({ "ok": true,
             "precedence": runebender::automation::context::DESIGN_PRECEDENCE,
             "context_policy": runebender::automation::context::FONT_CONTEXT_TRUST,
+            "detected_scripts": loaded.detected_scripts,
+            "script_packs": loaded.script_packs,
             "files": runebender::automation::context::to_json(&files) });
     }
     let master = match args.get("master") {

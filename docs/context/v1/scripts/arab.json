@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "script": "arab",
+  "display_name": "Arabic (Naskh/Modern Joining + Dotless Skeleton Decomposition)",
+  "direction": "rtl",
+  "default_glyphset": "GF_Arabic_Core",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["alef-ar", "behDotless-ar", "behDotless-ar.init", "behDotless-ar.medi", "behDotless-ar.fina", "seen-ar", "seen-ar.medi", "noonghunna-ar", "ain-ar", "ain-ar.medi", "kashida-ar"],
+    "wave_1_marks": ["dotabove-ar", "dotbelow-ar", "dotcenter-ar", "twodotshorizontalabove-ar", "twodotshorizontalbelow-ar", "threedotsupabove-ar", "hamzaabove-ar", "fatha-ar", "kasra-ar", "damma-ar", "shadda-ar"],
+    "wave_2_skeletons": ["hah-ar", "dal-ar", "reh-ar", "sad-ar", "tah-ar", "fehDotless-ar", "qafDotless-ar", "kaf-ar", "lam-ar", "meem-ar", "heh-ar", "waw-ar", "alefMaksura-ar"],
+    "wave_3_mandatory_ligatures": ["lam_alef-ar", "lam_alef-ar.fina"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["behDotless-ar.init", "behDotless-ar.medi", "behDotless-ar.fina"],
+      "left_ref": "kashida-ar",
+      "right_ref": "alef-ar",
+      "prompt_guardrail": "Keep joining stubs flat on the kashida baseline band [0, t_join] with zero taper so consecutive letters weld seamlessly."
+    },
+    {
+      "targets": ["seen-ar", "seen-ar.medi", "sad-ar", "sad-ar.medi"],
+      "left_ref": "behDotless-ar.medi",
+      "right_ref": "kashida-ar",
+      "prompt_guardrail": "Maintain crisp even tooth rhythm slightly tighter than consecutive beh bowls so tooth count stays legible at text sizes."
+    },
+    {
+      "targets": ["lam_alef-ar", "lam_alef-ar.fina"],
+      "left_ref": "alef-ar",
+      "right_ref": "lam-ar",
+      "prompt_guardrail": "Draw a cohesive diagonal or looped lam-alef ligature, never two colliding vertical sticks."
+    }
+  ],
+  "metric_zones": {
+    "baseline_join": {"ratio": 0.0, "overlap_upm": 8, "note": "Every connecting .init/.medi/.fina stub spans [0, kashida-ar.ymax] with 8u horizontal overlap past the advance box."},
+    "alef_height": {"ratio": 0.72},
+    "tooth_height": {"ratio": 0.24},
+    "descender": {"ratio": -0.26}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "naskh_oblique_or_horizontal_joining",
+    "reference_stems": ["alef-ar", "kashida-ar", "behDotless-ar.medi"],
+    "rules": [
+      {
+        "glyphs": ["behDotless-ar.init", "behDotless-ar.medi", "behDotless-ar.fina", "seen-ar.medi", "ain-ar.medi"],
+        "invariant": "flat_kashida_joining_band_weld",
+        "max_joining_step_upm": 0.5,
+        "sidebearing_overlap_upm": 8,
+        "error_hint": "Snap every connecting stub to the exact kashida-ar joining band with 8u overlap to prevent visible steps or gaps."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "dual_joining_exit": ["behDotless-ar.init", "behDotless-ar.medi", "seen-ar.init", "seen-ar.medi", "ain-ar.init", "ain-ar.medi"],
+    "right_joining_only": ["alef-ar", "dal-ar", "reh-ar", "waw-ar"]
+  },
+  "anchor_zones": {
+    "top": {"note": "Shared dotabove/twodots/threedots/harakat anchor on dotless skeletons per assets/data/arabic-skeletons.toml."},
+    "bottom": {"note": "Shared dotbelow/kasra anchor on dotless skeletons."},
+    "center": {"note": "Shared inner nuqta anchor for jeem-ar, hah-ar, khah-ar, and isolated bowls."}
+  },
+  "opentype_fea_templates": {
+    "rlig_lam_alef": "feature rlig {\n  sub lam-ar.init alef-ar.fina by lam_alef-ar;\n  sub lam-ar.medi alef-ar.fina by lam_alef-ar.fina;\n} rlig;",
+    "joining_generator": "Use runebender_core::text::arabic_features and assets/data/arabic-skeletons.toml for isol/init/medi/fina/ccmp."
+  },
+  "false_friends_checklist": [
+    {"id": "arab-joining-band-weld", "glyph": "behDotless-ar.medi", "check": "joining_step_upm <= 0.5 && overlap_upm >= 5"},
+    {"id": "arab-no-freehand-dots", "glyph": "beh-ar", "check": "composed_from_dotless_skeleton_and_nuqta_anchor"},
+    {"id": "arab-mandatory-lam-alef", "glyph": "lam_alef-ar", "check": "present_and_wired_in_rlig"},
+    {"id": "arab-tooth-rhythm", "glyph": "seen-ar.medi", "check": "consistent_tooth_height_and_pitch"}
+  ],
+  "shaping_proof_words": [
+    "ببب ب سسس س بسبسب",
+    "باب كتاب سبب لا لإ لأ لآ",
+    "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "max_mark_collisions": 0,
+    "max_joining_step_upm": 0.5,
+    "fontspector_profile": "googlefonts"
+  }
+}

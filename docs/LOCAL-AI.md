@@ -336,13 +336,15 @@ Source: `crates/runebender_core/src/workflows/graph.rs`, `crates/runebender_core
 
 ### 2.9 Design context
 
-Source: `crates/runebender_core/src/automation/context.rs`. A later layer wins.
+Source: `crates/runebender_core/src/automation/context.rs` and `crates/runebender_core/src/automation/script_context.rs`.
+Four layers apply in precedence order, and a later layer wins.
 
 1. Default: `assets/context/type-design.context.md` and `assets/context/font-engineering.context.md`.
-2. Personal: `*.context.md` in `~/.config/runebender/context/` and `RUNEBENDER_CONTEXT_PATH`.
-3. Font: `CONTEXT.md` (or `context.md`) or `*.context.md` beside the font, up to the repository root.
+2. Script: auto-detected or explicitly requested script packs (`latn`, `latn-ext`, `cyrl`, `grek`, `arab`, `hebr`, `deva`) loaded from `RUNEBENDER_SCRIPT_CACHE_DIR` (or the user cache for `https://runebender.org/context/v1/scripts/`) with offline fallbacks in `assets/context/scripts/` and static registry payloads in `docs/context/v1/index.json`.
+3. Personal: `*.context.md` in `~/.config/runebender/context/` and `RUNEBENDER_CONTEXT_PATH`.
+4. Font: `CONTEXT.md` (or `context.md`), `*.context.md`, `DESIGN.md`, or `design.json` beside the font, up to the repository root.
 
-The `design_context` tool and the Chat prompt read these files.
+The `design_context` tool and the Chat prompt read these files and report `detected_scripts` and `script_packs` metadata.
 
 ## 3. Agent surface
 

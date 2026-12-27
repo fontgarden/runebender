@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "script": "cyrl",
+  "display_name": "Cyrillic (Core + Localized BGR/SRB + Cursive Italic)",
+  "direction": "ltr",
+  "default_glyphset": "GF_Cyrillic_Core",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["En-cy", "O-cy", "pe-cy", "o-cy", "a-cy", "be-cy"],
+    "wave_1_archetypes": ["Pe-cy", "Ii-cy", "Be-cy", "De-cy", "El-cy", "Zhe-cy", "en-cy", "ii-cy", "de-cy", "el-cy", "zhe-cy"],
+    "wave_2_derived": ["Ve-cy", "Ge-cy", "Ze-cy", "Ka-cy", "Er-cy", "Es-cy", "Te-cy", "U-cy", "Ef-cy", "Tse-cy", "Che-cy", "Sha-cy", "Yeru-cy", "Softsign-cy", "Yu-cy", "Ya-cy"],
+    "wave_3_composites": ["Iishort-cy", "iishort-cy", "Io-cy", "io-cy", "Shcha-cy", "shcha-cy"],
+    "wave_4_localized_and_italic": ["ve-cy.loclBGR", "ge-cy.loclBGR", "de-cy.loclBGR", "zhe-cy.loclBGR", "ze-cy.loclBGR", "ii-cy.loclBGR", "ka-cy.loclBGR", "el-cy.loclBGR", "pe-cy.loclBGR", "te-cy.loclBGR", "be-cy.loclSRB"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["Ii-cy", "ii-cy"],
+      "left_ref": "En-cy",
+      "right_ref": "Pe-cy",
+      "prompt_guardrail": "Two full-weight upright vertical stems matching En-cy and Pe-cy; thinner diagonal rising from bottom-left join to top-right join. Never mirror Latin N contrast."
+    },
+    {
+      "targets": ["Be-cy"],
+      "left_ref": "Ve-cy",
+      "right_ref": "O-cy",
+      "prompt_guardrail": "Lower bowl slightly more compact than Ve-cy; crisp horizontal top arm overhanging slightly right with family terminal style."
+    },
+    {
+      "targets": ["De-cy", "El-cy"],
+      "left_ref": "En-cy",
+      "right_ref": "Pe-cy",
+      "prompt_guardrail": "Traditional Cyrillic construction: straight full-weight right vertical stem, gently arched lighter left leg (not a pointy Greek Delta/Lambda triangle unless geometric). De-cy sits on a horizontal platform with short symmetric descender legs."
+    },
+    {
+      "targets": ["be-cy"],
+      "left_ref": "o-cy",
+      "right_ref": "er-cy",
+      "prompt_guardrail": "Lower bowl matching o-cy x-height with smooth rising S-neck extending above x-height ending in a gentle rightward terminal."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.012},
+    "x_height": {"ratio": 0.52, "overshoot_ratio": 0.012},
+    "cap_height": {"ratio": 0.72, "overshoot_ratio": 0.012},
+    "de_tse_shcha_descender": {"ratio": -0.14, "note": "Short structural descender feet on De/Tse/Shcha, shallower than full er-cy/u-cy descender (-0.22)."}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "vertical",
+    "reference_stems": ["En-cy", "Pe-cy", "en-cy", "pe-cy"],
+    "latin_bridge_stems": ["H", "O", "n", "o"],
+    "rules": [
+      {
+        "glyphs": ["Ii-cy", "Iishort-cy", "ii-cy", "iishort-cy"],
+        "invariant": "vertical_stems_thick_diagonal_thin",
+        "max_diagonal_to_vertical_ratio": 0.88,
+        "error_hint": "Ii-cy is NOT a mirrored Latin N. Keep both vertical stems at full En-cy stem weight and thin the rising bottom-left-to-top-right diagonal."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "straight_stem_left": ["En-cy", "Pe-cy", "Ii-cy", "Be-cy", "Ve-cy", "Ge-cy", "Ka-cy", "Er-cy", "Softsign-cy", "Yeru-cy", "Yu-cy"],
+    "straight_stem_right": ["En-cy", "Pe-cy", "Ii-cy", "El-cy", "Em-cy", "Tse-cy", "Che-cy", "Sha-cy", "Shcha-cy", "Yeru-cy", "Ya-cy"],
+    "round_bowl": ["O-cy", "Es-cy", "Ef-cy", "Yu-cy"]
+  },
+  "anchor_zones": {
+    "top": {"y_ref": "cap_height_or_x_height", "offset_upm": 0, "marks": ["brevecomb-cy", "dieresiscomb", "acutecomb"]}
+  },
+  "opentype_fea_templates": {
+    "locl_BGR": "script cyrl;\nlanguage BGR;\nsub [ve-cy ge-cy de-cy zhe-cy ze-cy ii-cy iishort-cy ka-cy el-cy pe-cy te-cy tse-cy sha-cy shcha-cy hardsign-cy softsign-cy yu-cy] by [ve-cy.loclBGR ge-cy.loclBGR de-cy.loclBGR zhe-cy.loclBGR ze-cy.loclBGR ii-cy.loclBGR iishort-cy.loclBGR ka-cy.loclBGR el-cy.loclBGR pe-cy.loclBGR te-cy.loclBGR tse-cy.loclBGR sha-cy.loclBGR shcha-cy.loclBGR hardsign-cy.loclBGR softsign-cy.loclBGR yu-cy.loclBGR];",
+    "locl_SRB": "script cyrl;\nlanguage SRB;\nsub be-cy by be-cy.loclSRB;"
+  },
+  "false_friends_checklist": [
+    {"id": "cyrl-ii-inverted-n", "glyph": "Ii-cy", "check": "diag_width <= 0.88 * v_stem_width"},
+    {"id": "cyrl-u-lowercase-cap-y", "glyph": "u-cy", "check": "descender < -0.10 * upm"},
+    {"id": "cyrl-tse-descender-not-full", "glyph": "tse-cy", "check": "ymin > full_descender * 0.85"},
+    {"id": "cyrl-ze-not-digit-three", "glyph": "Ze-cy", "check": "distinct_from_three"}
+  ],
+  "shaping_proof_words": [
+    "НОНОН нонон ПНПНП пнпнп ИЙИЙ ийий",
+    "БВГДЖЗКЛФЦЧШЩЯ бвгджзклфцчшщя",
+    "Съешь ещё этих мягких французских булок, да выпей же чаю."
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "require_hv_extrema": true,
+    "stem_tolerance_pct": 10.0,
+    "fontspector_profile": "googlefonts"
+  }
+}

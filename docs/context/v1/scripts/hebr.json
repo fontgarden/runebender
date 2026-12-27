@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "script": "hebr",
+  "display_name": "Hebrew (Square & Contemporary Sans — Horizontal Bar Stress)",
+  "direction": "rtl",
+  "default_glyphset": "GF_Hebrew_Subset",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["he-hb", "vav-hb", "mem-hb", "samekh-hb"],
+    "wave_1_archetypes": ["bet-hb", "kaf-hb", "dalet-hb", "resh-hb", "het-hb", "tav-hb", "zayin-hb", "nun-hb", "finalnun-hb"],
+    "wave_2_derived": ["alef-hb", "gimel-hb", "tet-hb", "yod-hb", "lamed-hb", "ayin-hb", "pe-hb", "tsadi-hb", "qof-hb", "shin-hb", "finalkaf-hb", "finalmem-hb", "finalpe-hb", "finaltsadi-hb"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["bet-hb", "kaf-hb"],
+      "left_ref": "he-hb",
+      "right_ref": "mem-hb",
+      "prompt_guardrail": "Horizontal bars MUST be thicker than vertical stems. bet-hb needs a crisp bottom-right base heel protruding past the right stem; kaf-hb rounds smoothly with no heel."
+    },
+    {
+      "targets": ["dalet-hb", "resh-hb"],
+      "left_ref": "he-hb",
+      "right_ref": "vav-hb",
+      "prompt_guardrail": "dalet-hb roof MUST overhang rightward past the vertical stem; resh-hb forms a continuous smooth upper-right corner."
+    },
+    {
+      "targets": ["het-hb", "tav-hb"],
+      "left_ref": "he-hb",
+      "right_ref": "mem-hb",
+      "prompt_guardrail": "Keep he-hb left leg detached with a clear gap, het-hb closed to the roof bar, and tav-hb with a distinct bottom-left foot kicking left."
+    },
+    {
+      "targets": ["zayin-hb", "finalnun-hb"],
+      "left_ref": "vav-hb",
+      "right_ref": "nun-hb",
+      "prompt_guardrail": "vav-hb has a short left-facing head; zayin-hb head extends on both sides of its central stem; finalnun-hb descends cleanly below the baseline."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.01},
+    "hebrew_height": {"ratio": 0.62, "overshoot_ratio": 0.01, "note": "Upper horizontal roofline carries primary visual alignment."},
+    "lamed_ascender": {"ratio": 0.82},
+    "final_descender": {"ratio": -0.22}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "horizontal",
+    "reference_stems": ["he-hb", "het-hb", "vav-hb", "mem-hb"],
+    "min_horizontal_to_vertical_ratio": 1.05,
+    "recommended_modulated_ratio": [1.25, 1.85],
+    "rules": [
+      {
+        "glyphs": ["bet-hb", "dalet-hb", "he-hb", "het-hb", "kaf-hb", "mem-hb", "pe-hb", "resh-hb", "tav-hb"],
+        "invariant": "horizontal_bars_heavier_than_vertical_stems",
+        "error_hint": "CRITICAL: Hebrew stroke contrast is reversed relative to Latin. Top and bottom horizontal bars MUST be heavier than vertical stems."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "square_right_stem": ["bet-hb", "dalet-hb", "he-hb", "het-hb", "kaf-hb", "resh-hb", "tav-hb"],
+    "narrow_vertical": ["vav-hb", "zayin-hb", "yod-hb", "finalnun-hb"]
+  },
+  "anchor_zones": {
+    "bottom": {"y_ref": "baseline", "marks": ["qamats-hb", "patah-hb", "hiriq-hb", "tsere-hb", "segol-hb", "sheva-hb"]},
+    "dagesh": {"y_ref": "counter_center", "marks": ["dagesh-hb"]},
+    "top": {"y_ref": "hebrew_height", "marks": ["holam-hb", "shindot-hb", "sindot-hb"]}
+  },
+  "opentype_fea_templates": {
+    "ccmp_dagesh": "feature ccmp {\n  # Compose precomposed Hebrew letter + dagesh/niqqud via anchors when needed.\n} ccmp;"
+  },
+  "false_friends_checklist": [
+    {"id": "hebr-reversed-contrast", "glyph": "he-hb", "check": "h_bar_width >= 1.05 * v_stem_width"},
+    {"id": "hebr-bet-vs-kaf-heel", "glyph": "bet-hb", "check": "right_base_heel_protrusion >= 0.04 * upm"},
+    {"id": "hebr-dalet-vs-resh-overhang", "glyph": "dalet-hb", "check": "top_right_roof_overhang >= 0.04 * upm"},
+    {"id": "hebr-he-vs-het-gap", "glyph": "he-hb", "check": "detached_left_leg_gap >= 0.04 * upm"},
+    {"id": "hebr-vav-vs-zayin-vs-finalnun", "glyph": "finalnun-hb", "check": "ymin < -0.14 * upm"}
+  ],
+  "shaping_proof_words": [
+    "היה חיה תחיה",
+    "בכ דר החת וזן",
+    "מם סם פף צץ כך",
+    "הָ חַ תֵ הּ חִ תַ"
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "max_mark_collisions": 0,
+    "require_hv_extrema": true,
+    "fontspector_profile": "googlefonts"
+  }
+}

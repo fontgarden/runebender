@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "generated_for": "runebender-context-v1",
+  "base_url": "https://runebender.org/context/v1",
+  "packs": [
+    {
+      "script": "latn",
+      "display_name": "Latin (Core Proportions, Rhythm & Strip Recipes)",
+      "direction": "ltr",
+      "default_glyphset": "GF_Latin_Core",
+      "markdown": {
+        "path": "scripts/latn.context.md",
+        "bytes": 2370,
+        "sha256": "9f0248630bcb15fd0ae26e083bacd124913b7e962393319674634a424c07390f"
+      },
+      "recipe": {
+        "path": "scripts/latn.json",
+        "bytes": 3742,
+        "sha256": "8cf73ed7b088666e106aef7ca74b9546cbcdf4346b7cda712e20d1ca117a63b0"
+      }
+    },
+    {
+      "script": "latn-ext",
+      "display_name": "Latin Extended (European & Vietnamese Traps + Localization)",
+      "direction": "ltr",
+      "default_glyphset": "GF_Latin_Plus",
+      "markdown": {
+        "path": "scripts/latn-ext.context.md",
+        "bytes": 2960,
+        "sha256": "f85f3edc77325d54c33bf1cc1f03b8a242f8c3d8baac4e064cd7aac3e0a67251"
+      },
+      "recipe": {
+        "path": "scripts/latn-ext.json",
+        "bytes": 5056,
+        "sha256": "2a928250987aa1d9b0ac9d27931e1fa14b1adf83d88f13dcaf07e054b4a96234"
+      }
+    },
+    {
+      "script": "cyrl",
+      "display_name": "Cyrillic (Core + Localized BGR/SRB + Cursive Italic)",
+      "direction": "ltr",
+      "default_glyphset": "GF_Cyrillic_Core",
+      "markdown": {
+        "path": "scripts/cyrl.context.md",
+        "bytes": 3112,
+        "sha256": "84a259fafc40611938a31af40de634fb8973e115dbc3f8a92a609cb964483a4c"
+      },
+      "recipe": {
+        "path": "scripts/cyrl.json",
+        "bytes": 4922,
+        "sha256": "0805680b03d8a0bdb95875110eaf83168943429121fdf5edd4eb8808f4fe9f02"
+      }
+    },
+    {
+      "script": "grek",
+      "display_name": "Greek (Modern Monotonic + Cursive Lowercase Ductus)",
+      "direction": "ltr",
+      "default_glyphset": "GF_Greek_Core",
+      "markdown": {
+        "path": "scripts/grek.context.md",
+        "bytes": 3128,
+        "sha256": "81b93cfe98e44cfceed860f8b5874a7674d9336a5c91d4db2bedb2ad4fe7f1a6"
+      },
+      "recipe": {
+        "path": "scripts/grek.json",
+        "bytes": 4072,
+        "sha256": "63e268c8767083f1d7241038fda94f4438adfb7593d2a0ae97f0063e01621ba7"
+      }
+    },
+    {
+      "script": "arab",
+      "display_name": "Arabic (Naskh/Modern Joining + Dotless Skeleton Decomposition)",
+      "direction": "rtl",
+      "default_glyphset": "GF_Arabic_Core",
+      "markdown": {
+        "path": "scripts/arab.context.md",
+        "bytes": 2964,
+        "sha256": "97536f27d9c95bede5fb34c9825073f879f4ed08cd4cf0b80a8a24d969512eb9"
+      },
+      "recipe": {
+        "path": "scripts/arab.json",
+        "bytes": 4403,
+        "sha256": "b47ef2738e0d28731fbf354ec8b50226038ab835565a3c6273f0bb9547879084"
+      }
+    },
+    {
+      "script": "hebr",
+      "display_name": "Hebrew (Square & Contemporary Sans \u2014 Horizontal Bar Stress)",
+      "direction": "rtl",
+      "default_glyphset": "GF_Hebrew_Subset",
+      "markdown": {
+        "path": "scripts/hebr.context.md",
+        "bytes": 2972,
+        "sha256": "1f06188778bb0aa25331202e38633c32d1b29820c224ebd1c9904eafca36850d"
+      },
+      "recipe": {
+        "path": "scripts/hebr.json",
+        "bytes": 4184,
+        "sha256": "f96723b42b236ea387b2c814bba063fa42e9e1e7c236e27f90937a12e6b9a286"
+      }
+    },
+    {
+      "script": "deva",
+      "display_name": "Devanagari (Shirorekha Weld, Open-Top Exceptions & Akhands)",
+      "direction": "ltr",
+      "default_glyphset": "GF_Devanagari_Core",
+      "markdown": {
+        "path": "scripts/deva.context.md",
+        "bytes": 3223,
+        "sha256": "b0d394ea4ab5c4b4df42b1a825b7a4c409a990a20c8676b2a894d9c2f8303763"
+      },
+      "recipe": {
+        "path": "scripts/deva.json",
+        "bytes": 4503,
+        "sha256": "f1bf0600271fea2a09ce481c63c51fcd05653f9be595bc102fb9b937911dfac9"
+      }
+    }
+  ]
+}

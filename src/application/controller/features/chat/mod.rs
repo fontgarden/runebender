@@ -454,11 +454,18 @@ impl Workspace {
             }
         };
         let font = self.font.document_source().to_path_buf();
-        // The design context the model reasons from: defaults, the
-        // designer's files, and this font's own rules, within the budget a
-        // small context window leaves for it.
+        // The design context the model reasons from: defaults, active script
+        // rules, the designer's files, and this font's own rules, within the
+        // budget a small context window leaves for it.
+        let context_files = runebender::automation::context::load_for_project(
+            Some(&font),
+            &self.font.project,
+            None,
+        )
+        .map(|loaded| loaded.files)
+        .unwrap_or_else(|_| runebender::automation::context::load(Some(&font)));
         let context = runebender::automation::context::merged(
-            &runebender::automation::context::load(Some(&font)),
+            &context_files,
             Some(chat_endpoint::CONTEXT_BUDGET_CHARS),
         );
         let active_source = self

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "script": "latn",
+  "display_name": "Latin (Core Proportions, Rhythm & Strip Recipes)",
+  "direction": "ltr",
+  "default_glyphset": "GF_Latin_Core",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["H", "O", "n", "o", "a", "g"],
+    "wave_1_archetypes": ["E", "A", "V", "M", "S", "R", "B", "p", "e", "s", "v", "r", "t"],
+    "wave_2_derived": ["C", "D", "F", "G", "I", "J", "K", "L", "N", "P", "Q", "T", "U", "W", "X", "Y", "Z", "b", "c", "d", "f", "h", "i", "j", "k", "l", "m", "q", "u", "w", "x", "y", "z"],
+    "wave_3_figures_and_punctuation": ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "period", "comma", "colon", "semicolon", "hyphen"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["B", "D", "E", "F", "K", "M", "N", "P", "R", "S", "G"],
+      "left_ref": "H",
+      "right_ref": "O",
+      "prompt_guardrail": "Match vertical stem weight to H, round overshoot and bowl tension to O, and keep flat tops locked to cap_height."
+    },
+    {
+      "targets": ["a", "c", "d", "e", "g", "h", "m", "p", "q", "r", "s", "u"],
+      "left_ref": "n",
+      "right_ref": "o",
+      "prompt_guardrail": "Match stem weight and arch tension to n, bowl weight and overshoot to o, and keep baseline and x_height aligned."
+    },
+    {
+      "targets": ["A", "W", "X", "Y", "Z"],
+      "left_ref": "V",
+      "right_ref": "H",
+      "prompt_guardrail": "Carry thick contrast on downward left-to-right strokes and lighter weight on upward diagonals with optical apex overshoot."
+    },
+    {
+      "targets": ["k", "w", "x", "y", "z"],
+      "left_ref": "v",
+      "right_ref": "n",
+      "prompt_guardrail": "Harmonize diagonal weight and join taper with v and vertical stem weight with n."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.012},
+    "x_height": {"ratio": 0.52, "overshoot_ratio": 0.012},
+    "cap_height": {"ratio": 0.72, "overshoot_ratio": 0.012},
+    "ascender": {"ratio": 0.75, "overshoot_ratio": 0.01},
+    "descender": {"ratio": -0.22, "overshoot_ratio": -0.01}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "vertical",
+    "reference_stems": ["H", "O", "n", "o"],
+    "rules": [
+      {
+        "glyphs": ["H", "I", "M", "N", "n", "m", "h", "u"],
+        "invariant": "vertical_stems_thick_horizontals_lighter",
+        "error_hint": "Keep upright Latin vertical stems heavier than or equal to horizontal bars unless the font explicitly declares reverse contrast."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "straight_cap_left": ["H", "B", "D", "E", "F", "I", "K", "L", "M", "N", "P", "R"],
+    "round_cap": ["O", "C", "G", "Q"],
+    "straight_lower_left": ["n", "h", "i", "k", "l", "m", "p", "r"],
+    "round_lower_left": ["o", "c", "d", "e", "q"]
+  },
+  "anchor_zones": {
+    "top": {"y_ref": "cap_height_or_x_height", "offset_upm": 0},
+    "bottom": {"y_ref": "baseline", "offset_upm": 0},
+    "ogonek": {"y_ref": "baseline_right_corner", "offset_upm": 0}
+  },
+  "opentype_fea_templates": {
+    "liga_core": "feature liga {\n  sub f i by f_i;\n  sub f l by f_l;\n} liga;"
+  },
+  "false_friends_checklist": [
+    {"id": "latn-round-overshoot", "glyph": "O", "check": "ymax > H.ymax && ymin < H.ymin"},
+    {"id": "latn-n-arch-thinning", "glyph": "n", "check": "join_relieved_without_pinch"},
+    {"id": "latn-s-balance", "glyph": "S", "check": "upper_bowl_slightly_narrower_than_lower_bowl"}
+  ],
+  "shaping_proof_words": [
+    "HHHOHOH OOO",
+    "nnnonon ooo",
+    "Hamburgefontsiv adhesion minimum",
+    "Sphinx of black quartz, judge my vow."
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "require_hv_extrema": true,
+    "stem_tolerance_pct": 10.0,
+    "fontspector_profile": "googlefonts"
+  }
+}

@@ -18,6 +18,7 @@ pub mod live;
 #[cfg(unix)]
 pub mod live_socket;
 pub mod prompts;
+pub mod script_context;
 pub mod script_recipe;
 pub mod tool_contracts;
 

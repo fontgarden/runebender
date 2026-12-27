@@ -23,6 +23,7 @@
 - [Local AI setup](https://runebender.org/docs/local-ai-setup.html)
 - [Model packages](guides/LOCAL-MODELS.md)
 - [Virtua brush trial](guides/VIRTUA-REGULAR-TESTING.md)
+- [Script context registry](context/v1/index.json)
 - [Local AI reference](LOCAL-AI.md)
 
 ## Development

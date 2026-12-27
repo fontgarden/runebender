@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "script": "latn-ext",
+  "display_name": "Latin Extended (European & Vietnamese Traps + Localization)",
+  "direction": "ltr",
+  "default_glyphset": "GF_Latin_Plus",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["idotless", "acutecomb", "acutecomb.loclPLK", "commabelowcomb", "circumflexcomb", "horncomb"],
+    "wave_1_archetypes": ["Germandbls", "germandbls", "lslash", "Lslash", "scommaaccent", "tcommaaccent", "Idotaccent", "IJ", "ldot", "ohorn", "uhorn"],
+    "wave_2_derived": ["oacute", "sacute", "cacute", "nacute", "zacute", "Oacute", "Sacute", "Cacute", "Nacute", "Zacute", "Scommaaccent", "Tcommaaccent", "ij", "Ldot", "Ohorn", "Uhorn"],
+    "wave_3_composites": ["acircumflexacute", "acircumflexgrave", "acircumflexhookabove", "ecircumflexdotbelow", "ocircumflextilde", "ohornacute", "uhorntilde", "uhorndotbelow"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["Germandbls"],
+      "left_ref": "B",
+      "right_ref": "S",
+      "prompt_guardrail": "Uppercase architecture on baseline..cap_height with flat top bar or sharp upper-left stem corner matching B and an open right aperture. Never scale lowercase eszett up."
+    },
+    {
+      "targets": ["IJ"],
+      "left_ref": "L",
+      "right_ref": "U",
+      "prompt_guardrail": "Cohesive Dutch digraph harmonizing I and J spacing with balanced J hook."
+    },
+    {
+      "targets": ["scommaaccent", "tcommaaccent"],
+      "left_ref": "n",
+      "right_ref": "o",
+      "prompt_guardrail": "Detached floating comma cleanly below baseline with optical air gap. Never draw an attached French cedilla."
+    },
+    {
+      "targets": ["ohorn", "uhorn"],
+      "left_ref": "o",
+      "right_ref": "u",
+      "prompt_guardrail": "Attach horn tangentially onto the upper-right shoulder of o and right stem of u; never float it like a detached apostrophe."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.012},
+    "x_height": {"ratio": 0.52, "overshoot_ratio": 0.012},
+    "cap_height": {"ratio": 0.72, "overshoot_ratio": 0.012},
+    "vietnamese_stack_ceiling": {"ratio": 0.89, "note": "Keep side-offset Vietnamese stacked marks cleanly below winAscent."}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "vertical",
+    "reference_stems": ["H", "n", "idotless", "o"],
+    "rules": [
+      {
+        "glyphs": ["acutecomb.loclPLK"],
+        "invariant": "polish_kreska_steeper_than_french_acute",
+        "error_hint": "Keep Polish kreska 12-18 degrees more upright than Western acute and shifted slightly rightward."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "polish_kreska_bases": ["oacute", "sacute", "cacute", "nacute", "zacute"],
+    "romanian_comma_bases": ["scommaaccent", "tcommaaccent", "Scommaaccent", "Tcommaaccent"],
+    "vietnamese_horn_bases": ["ohorn", "uhorn", "Ohorn", "Uhorn"]
+  },
+  "anchor_zones": {
+    "top_kreska": {"x_formula": "bbox_center_x + 0.10 * bbox_width", "y_ref": "x_height_or_cap_height"},
+    "bottom_comma": {"y_ref": "baseline", "min_gap_upm": 18},
+    "top_viet": {"note": "Offset acute/grave/hookabove laterally to the upper-right of circumflex peak for compact vertical bounds."}
+  },
+  "opentype_fea_templates": {
+    "locl_PLK": "script latn;\nlanguage PLK;\nsub [acutecomb acutecomb.case] by [acutecomb.loclPLK acutecomb.case.loclPLK];\nsub [oacute sacute cacute nacute zacute Oacute Sacute Cacute Nacute Zacute] by [oacute.loclPLK sacute.loclPLK cacute.loclPLK nacute.loclPLK zacute.loclPLK Oacute.loclPLK Sacute.loclPLK Cacute.loclPLK Nacute.loclPLK Zacute.loclPLK];",
+    "locl_ROM": "script latn;\nlanguage ROM;\nlanguage MOL;\nsub [scedilla tcedilla Scedilla Tcedilla] by [scommaaccent tcommaaccent Scommaaccent Tcommaaccent];",
+    "locl_TRK": "script latn;\nlanguage TRK;\nlanguage AZE;\nlanguage CRT;\nlanguage KAZ;\nlanguage TAT;\nsub i by i.loclTRK;",
+    "locl_CAT": "script latn;\nlanguage CAT;\nsub l periodcentered' l by periodcentered.loclCAT;\nsub L periodcentered' L by periodcentered.loclCAT.case;",
+    "locl_NLD": "script latn;\nlanguage NLD;\nsub iacute j' by jacute.loclNLD;\nsub Iacute J' by Jacute.loclNLD;"
+  },
+  "false_friends_checklist": [
+    {"id": "latn-ext-romanian-detached-comma", "glyph": "scommaaccent", "check": "min_contour_count >= 2 && gap_below_base >= 18"},
+    {"id": "latn-ext-turkish-idotless-base", "glyph": "i", "check": "composed_from_idotless_and_dotaccentcomb"},
+    {"id": "latn-ext-german-cap-eszett", "glyph": "Germandbls", "check": "ymin >= baseline_overshoot && flat_upper_architecture"},
+    {"id": "latn-ext-viet-no-mark-collision", "glyph": "acircumflexacute", "check": "mark_collisions == 0"}
+  ],
+  "shaping_proof_words": [
+    "źdźbło śćńó ÓŚŹĆŃ",
+    "și țeavă ȘI ȚEAVĂ",
+    "İstanbul ılık İI ıi",
+    "STRASSE STRAẞE maß",
+    "IJssel col·legi paral·lel",
+    "Tiếng Việt nghệ thuật ửng hồng ậ ệ ộ ự"
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "max_mark_collisions": 0,
+    "require_hv_extrema": true,
+    "fontspector_profile": "googlefonts"
+  }
+}

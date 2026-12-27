@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "script": "deva",
+  "display_name": "Devanagari (Shirorekha Weld, Open-Top Exceptions & Akhands)",
+  "direction": "ltr",
+  "default_glyphset": "GF_Devanagari_Core",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["ka-deva", "pa-deva", "ma-deva", "ra-deva", "va-deva", "aaMatra-deva"],
+    "wave_1_archetypes": ["dha-deva", "bha-deva", "tha-deva", "sha-deva", "ga-deva", "ja-deva", "ta-deva", "na-deva", "la-deva", "sa-deva", "ha-deva"],
+    "wave_2_vowels_and_matras": ["a-deva", "i-deva", "u-deva", "iMatra-deva", "iMatra-deva.narrow", "iMatra-deva.wide", "iiMatra-deva", "uMatra-deva", "uuMatra-deva", "eMatra-deva", "aiMatra-deva", "virama-deva", "anusvara-deva", "candrabindu-deva"],
+    "wave_3_conjuncts": ["k_half-deva", "p_half-deva", "t_half-deva", "s_half-deva", "k_ssa-deva", "t_ra-deva", "j_nya-deva"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["ga-deva", "ja-deva", "ta-deva", "na-deva", "la-deva", "sa-deva"],
+      "left_ref": "ka-deva",
+      "right_ref": "pa-deva",
+      "prompt_guardrail": "Lock the shirorekha top bar strictly to the shared headline y-band matching ka-deva and pa-deva with continuous horizontal edge overlap."
+    },
+    {
+      "targets": ["dha-deva", "bha-deva", "tha-deva", "sha-deva"],
+      "left_ref": "ma-deva",
+      "right_ref": "pa-deva",
+      "prompt_guardrail": "Mandatory open-top exception: break the shirorekha over the left loop/shoulder and carry the headline bar ONLY over the right vertical stem."
+    },
+    {
+      "targets": ["k_ssa-deva", "t_ra-deva", "j_nya-deva"],
+      "left_ref": "ka-deva",
+      "right_ref": "ma-deva",
+      "prompt_guardrail": "Draw cohesive atomic akhn conjuncts aligned to the shared shirorekha headline bar and right kana stem."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.01},
+    "shirorekha_top": {"ratio": 0.66, "overlap_upm": 12, "note": "Lock closed-top consonants to one shared headline y-band with 10-20u negative sidebearing weld."},
+    "above_matra_ceiling": {"ratio": 0.92},
+    "below_matra_floor": {"ratio": -0.26}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "vertical_and_headline_bar",
+    "reference_stems": ["ka-deva", "pa-deva", "aaMatra-deva"],
+    "rules": [
+      {
+        "glyphs": ["ka-deva", "pa-deva", "ma-deva", "ga-deva", "ja-deva", "ta-deva", "na-deva", "la-deva", "sa-deva"],
+        "invariant": "shirorekha_band_locked_across_closed_top_consonants",
+        "open_top_exceptions": ["dha-deva", "bha-deva", "tha-deva", "sha-deva"],
+        "error_hint": "Keep every closed-top consonant headline on the exact shared y-band; keep dha, bha, tha, and sha open over their left loop."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "closed_top_shirorekha": ["ka-deva", "ga-deva", "ja-deva", "ta-deva", "na-deva", "pa-deva", "ma-deva", "la-deva", "va-deva", "sa-deva"],
+    "open_top_shirorekha": ["dha-deva", "bha-deva", "tha-deva", "sha-deva"]
+  },
+  "anchor_zones": {
+    "top_kana": {"note": "X-coordinate of the consonant vertical stem where iMatra/eMatra/anusvara land."},
+    "bottom_matra": {"note": "Attachment point below consonant stem for uMatra, uuMatra, and virama."}
+  },
+  "opentype_fea_templates": {
+    "akhn_core": "feature akhn {\n  script dev2;\n  sub ka-deva virama-deva ssa-deva by k_ssa-deva;\n  sub ta-deva virama-deva ra-deva by t_ra-deva;\n  sub ja-deva virama-deva nya-deva by j_nya-deva;\n} akhn;",
+    "pres_imatra": "feature pres {\n  script dev2;\n  # Select width-binned iMatra-deva.narrow / .wide alternates by following consonant width class.\n} pres;"
+  },
+  "false_friends_checklist": [
+    {"id": "deva-shirorekha-band-lock", "glyph": "ka-deva", "check": "headline_y_band_matches_pa_and_ma"},
+    {"id": "deva-open-top-dha", "glyph": "dha-deva", "check": "shirorekha_broken_over_left_loop"},
+    {"id": "deva-open-top-bha", "glyph": "bha-deva", "check": "shirorekha_broken_over_left_loop"},
+    {"id": "deva-imatra-stem-landing", "glyph": "iMatra-deva", "check": "arch_hook_lands_on_consonant_kana_stem"}
+  ],
+  "shaping_proof_words": [
+    "कमल परम धन्य भारत शिक्षा",
+    "कि ति मि किस्मत हिन्दी स्त्रियाँ",
+    "क्षत्रिय ज्ञान राष्ट्र संगम चाँद"
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "max_mark_collisions": 0,
+    "max_headline_step_upm": 0.5,
+    "fontspector_profile": "googlefonts"
+  }
+}

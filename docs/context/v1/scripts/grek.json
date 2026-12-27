@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "script": "grek",
+  "display_name": "Greek (Modern Monotonic + Cursive Lowercase Ductus)",
+  "direction": "ltr",
+  "default_glyphset": "GF_Greek_Core",
+  "hero_seed_glyphs": {
+    "wave_0_controls": ["Eta", "Omicron", "nu", "omicron", "alpha", "gamma"],
+    "wave_1_archetypes": ["Alpha", "Delta", "Lambda", "Pi", "Sigma", "Omega", "delta", "epsilon", "eta", "kappa", "mu", "upsilon", "omega"],
+    "wave_2_derived": ["Beta", "Gamma", "Theta", "Xi", "Phi", "Psi", "beta", "zeta", "theta", "iota", "lambda", "xi", "pi", "rho", "sigma", "sigmafinal", "tau", "phi", "chi", "psi"],
+    "wave_3_composites": ["Alphatonos", "Epsilontonos", "Etatonos", "Iotatonos", "Omicrontonos", "Upsilontonos", "Omegatonos", "alphatonos", "epsilontonos", "etatonos", "iotatonos", "omicrontonos", "upsilontonos", "omegatonos"]
+  },
+  "nano_banana_strip_recipes": [
+    {
+      "targets": ["Delta", "Lambda", "Pi", "Sigma", "Omega", "Theta", "Phi", "Psi"],
+      "left_ref": "Eta",
+      "right_ref": "Omicron",
+      "prompt_guardrail": "Keep capital stem weight locked to Eta and bowl tension matched to Omicron."
+    },
+    {
+      "targets": ["alpha", "gamma", "delta", "epsilon", "kappa", "nu", "upsilon", "omega", "sigma", "sigmafinal"],
+      "left_ref": "omicron",
+      "right_ref": "nu",
+      "prompt_guardrail": "Flowing cursive Greek lowercase ductus; avoid stiff modular Latin verticals. nu has a straight left stem and inward-curving right bow; kappa uses fluid curved arms, not mini K."
+    },
+    {
+      "targets": ["Alphatonos", "Epsilontonos", "Etatonos", "Omegatonos"],
+      "left_ref": "Eta",
+      "right_ref": "Alpha",
+      "prompt_guardrail": "Place tonos.case in the upper-left margin beside the capital letter, never centered above cap_height like a Latin acute."
+    }
+  ],
+  "metric_zones": {
+    "baseline": {"ratio": 0.0, "overshoot_ratio": -0.012},
+    "x_height": {"ratio": 0.52, "overshoot_ratio": 0.014},
+    "cap_height": {"ratio": 0.72, "overshoot_ratio": 0.012},
+    "ascender": {"ratio": 0.75, "overshoot_ratio": 0.01},
+    "descender": {"ratio": -0.22, "overshoot_ratio": -0.01}
+  },
+  "contrast_model": {
+    "primary_thick_axis": "vertical_with_cursive_modulation",
+    "reference_stems": ["Eta", "Omicron", "nu", "omicron"],
+    "rules": [
+      {
+        "glyphs": ["Alphatonos", "Epsilontonos", "Etatonos", "Iotatonos", "Omicrontonos", "Upsilontonos", "Omegatonos"],
+        "invariant": "capital_tonos_upper_left_margin",
+        "error_hint": "Place capital tonos beside the upper-left corner of the capital and strip it via the OpenType case feature."
+      }
+    ]
+  },
+  "spacing_classes": {
+    "straight_cap": ["Eta", "Iota", "Nu", "Pi", "Mu"],
+    "round_cap": ["Omicron", "Theta", "Phi", "Omega"],
+    "cursive_lower": ["alpha", "gamma", "epsilon", "nu", "omicron", "sigma", "upsilon", "omega"]
+  },
+  "anchor_zones": {
+    "top": {"y_ref": "x_height", "marks": ["tonoscomb", "dieresiscomb", "dieresistonoscomb"]},
+    "top_left_case": {"y_ref": "cap_height", "marks": ["tonos.case"]}
+  },
+  "opentype_fea_templates": {
+    "case_monotonic": "feature case {\n  sub [Alphatonos Epsilontonos Etatonos Iotatonos Omicrontonos Upsilontonos Omegatonos] by [Alpha Epsilon Eta Iota Omicron Upsilon Omega];\n} case;"
+  },
+  "false_friends_checklist": [
+    {"id": "grek-cap-tonos-not-centered-above", "glyph": "Alphatonos", "check": "tonos_left_of_cap_not_above"},
+    {"id": "grek-nu-not-latin-v", "glyph": "nu", "check": "right_stroke_curves_inward"},
+    {"id": "grek-upsilon-not-latin-u", "glyph": "upsilon", "check": "cursive_bowl_with_inward_right_hook"},
+    {"id": "grek-kappa-not-mini-K", "glyph": "kappa", "check": "curved_cursive_diagonals"}
+  ],
+  "shaping_proof_words": [
+    "ΗΟΗΟΗ νονονο",
+    "αβγδεζηθικλμνξοπρσςτυφχψω",
+    "Άλφα Έψιλον Ήτα Όμικρον Ώρα για δοκιμή τόνου."
+  ],
+  "qa_gates": {
+    "max_kink_count": 0,
+    "require_hv_extrema": true,
+    "stem_tolerance_pct": 10.0,
+    "fontspector_profile": "googlefonts"
+  }
+}
