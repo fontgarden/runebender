@@ -792,6 +792,7 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     }
 
     let bytes = read_draft_image_bytes(&args.image).map_err(CliError::usage)?;
+    let mut restored_underlay_bytes: Option<Vec<u8>> = None;
     let (drafts, used_quality) =
         match args.mode.as_str() {
             "single" => {
@@ -942,6 +943,7 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
                     .map(read_draft_image_bytes)
                     .transpose()
                     .map_err(CliError::usage)?;
+                restored_underlay_bytes = restored_image_bytes.clone();
                 let quality = resolve_quality(true);
                 (
                     vec![
@@ -979,8 +981,12 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
         let write_options = TraceFontWriteOptions {
             source_index: extra.source,
             standard,
-            image_bytes: &bytes,
-            sibling_boxes_px: &parsed_sibling_boxes_px,
+            image_bytes: restored_underlay_bytes.as_deref().unwrap_or(&bytes),
+            sibling_boxes_px: if restored_underlay_bytes.is_some() {
+                &[]
+            } else {
+                &parsed_sibling_boxes_px
+            },
             filter_colored_guides,
             invert: extra.invert,
             minimal: extra.minimal,

@@ -83,6 +83,10 @@ const DEFAULTS: &[(&str, &str)] = &[
         "font-engineering",
         include_str!("../../../../assets/context/font-engineering.context.md"),
     ),
+    (
+        "drawing-good-paths",
+        include_str!("../../../../assets/context/drawing-good-paths.context.md"),
+    ),
 ];
 
 /// A file larger than this is skipped with a note, not read: context is
@@ -413,7 +417,10 @@ mod tests {
     fn defaults_are_always_present_and_first() {
         let files = load_with(None, &[]);
         let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names, ["type-design", "font-engineering"]);
+        assert_eq!(
+            names,
+            ["type-design", "font-engineering", "drawing-good-paths"]
+        );
         assert!(files.iter().all(|file| file.layer == Layer::Default));
         assert!(files[0].text.contains("# Type design"));
     }

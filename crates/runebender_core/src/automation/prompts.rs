@@ -107,6 +107,14 @@ const PROMPTS: &[Prompt] = &[
         ],
         file: include_str!("../../../../skills/runebender-specimen-to-font/SKILL.md"),
     },
+    Prompt {
+        name: "path-hygiene",
+        arguments: &[
+            ("glyph", "Glyph name to clean", true),
+            ("source", "Stable source id from project_info", false),
+        ],
+        file: include_str!("../../../../skills/runebender-path-hygiene/SKILL.md"),
+    },
 ];
 
 /// Every workflow, in the order clients list them.

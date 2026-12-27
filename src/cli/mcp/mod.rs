@@ -1322,6 +1322,7 @@ fn handle_trace_image_proposal(
 
         let image_bytes = read_draft_image_bytes(Path::new(image_path))?;
 
+        let mut restored_underlay_bytes: Option<Vec<u8>> = None;
         let drafts = match mode {
             "single" => {
                 let glyph = args
@@ -1506,6 +1507,7 @@ fn handle_trace_image_proposal(
                     .filter(|s| !s.is_empty())
                     .map(|p| read_draft_image_bytes(Path::new(p)))
                     .transpose()?;
+                restored_underlay_bytes = restored_image_bytes.clone();
                 vec![trace_specimen_crop_draft(
                     &image_bytes,
                     glyph,
@@ -1570,9 +1572,13 @@ fn handle_trace_image_proposal(
             let mut pop_glyphs = Vec::with_capacity(drafts.len());
             for draft in &drafts {
                 let crop_png = extract_calibrated_crop_png_masked(
-                    &image_bytes,
+                    restored_underlay_bytes.as_deref().unwrap_or(&image_bytes),
                     draft.cell_bounds_px,
-                    &parsed_siblings,
+                    if restored_underlay_bytes.is_some() {
+                        &[]
+                    } else {
+                        &parsed_siblings
+                    },
                     filter_colored_guides,
                     invert,
                 )?;

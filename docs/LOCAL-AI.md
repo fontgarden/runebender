@@ -339,7 +339,7 @@ Source: `crates/runebender_core/src/workflows/graph.rs`, `crates/runebender_core
 Source: `crates/runebender_core/src/automation/context.rs` and `crates/runebender_core/src/automation/script_context.rs`.
 Four layers apply in precedence order, and a later layer wins.
 
-1. Default: `assets/context/type-design.context.md` and `assets/context/font-engineering.context.md`.
+1. Default: `assets/context/type-design.context.md`, `assets/context/font-engineering.context.md`, and `assets/context/drawing-good-paths.context.md`.
 2. Script: auto-detected or explicitly requested script packs (`latn`, `latn-ext`, `cyrl`, `grek`, `arab`, `hebr`, `deva`) loaded from `RUNEBENDER_SCRIPT_CACHE_DIR` (or the user cache for `https://runebender.org/context/v1/scripts/`) with offline fallbacks in `assets/context/scripts/` and static registry payloads in `docs/context/v1/index.json`.
 3. Personal: `*.context.md` in `~/.config/runebender/context/` and `RUNEBENDER_CONTEXT_PATH`.
 4. Font: `CONTEXT.md` (or `context.md`), `*.context.md`, `DESIGN.md`, or `design.json` beside the font, up to the repository root.
@@ -506,8 +506,8 @@ The default `--toolset full` includes graph and advanced editing tools.
 ### 3.4 Prompts
 
 <!-- check: prompts -->
-The live server serves 10 prompts: `runebender`, `review-glyph`, `triage-font`,
-`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`, `draft-glyph`, `specimen-to-font`.
+The live server serves 11 prompts: `runebender`, `review-glyph`, `triage-font`,
+`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`, `draft-glyph`, `specimen-to-font`, `path-hygiene`.
 <!-- end -->
 
 The spacing prompt uses whole-glyph translation and an advance adjustment so components and anchors follow a left-sidebearing edit.

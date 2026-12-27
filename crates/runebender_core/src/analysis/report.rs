@@ -244,7 +244,9 @@ pub fn analyze_project_font(
     let mut joins = Vec::<(usize, usize, String)>::new();
     let mut glyphs_with_collapsed = 0_usize;
     let mut glyphs_with_bunched = 0_usize;
-    let mut handle_issues = Vec::<(usize, usize, String)>::new();
+    let mut glyphs_with_self_intersections = 0_usize;
+    let mut glyphs_with_magic_triangle = 0_usize;
+    let mut handle_issues = Vec::<(usize, usize, usize, usize, String)>::new();
     let mut glyphs_with_underlay = 0_usize;
     let mut underlay_mismatches = Vec::<UnderlayMismatchSummary>::new();
     let mut stems = [Vec::<(i64, String)>::new(), Vec::new(), Vec::new()];
@@ -302,14 +304,28 @@ pub fn analyze_project_font(
         }
         let collapsed = count(&["handle_health", "collapsed_count"]);
         let bunched = count(&["handle_health", "bunched_count"]);
+        let self_intersections = count(&["handle_health", "self_intersection_count"]);
+        let magic_triangle = count(&["handle_health", "magic_triangle_violation_count"]);
         if collapsed > 0 {
             glyphs_with_collapsed += 1;
         }
         if bunched > 0 {
             glyphs_with_bunched += 1;
         }
-        if collapsed + bunched > 0 {
-            handle_issues.push((collapsed, bunched, name.to_owned()));
+        if self_intersections > 0 {
+            glyphs_with_self_intersections += 1;
+        }
+        if magic_triangle > 0 {
+            glyphs_with_magic_triangle += 1;
+        }
+        if collapsed + bunched + self_intersections + magic_triangle > 0 {
+            handle_issues.push((
+                self_intersections,
+                magic_triangle,
+                collapsed,
+                bunched,
+                name.to_owned(),
+            ));
         }
         if layer.image().is_some()
             && let Ok(path) = project.document_layer_path(&GlyphLayerAddress {
@@ -359,10 +375,11 @@ pub fn analyze_project_font(
     off_grid.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
     joins.sort_by(|a, b| (b.0 + b.1).cmp(&(a.0 + a.1)).then_with(|| a.2.cmp(&b.2)));
     handle_issues.sort_by(|a, b| {
-        (b.0 + b.1)
-            .cmp(&(a.0 + a.1))
-            .then_with(|| b.0.cmp(&a.0))
-            .then_with(|| a.2.cmp(&b.2))
+        b.0.cmp(&a.0)
+            .then_with(|| (b.1 + b.2 + b.3).cmp(&(a.1 + a.2 + a.3)))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.4.cmp(&b.4))
     });
     underlay_mismatches.sort_by(|a, b| {
         b.max_boundary_error_units
@@ -436,11 +453,15 @@ pub fn analyze_project_font(
             }).collect::<Vec<_>>(),
         },
         "handle_health": {
+            "glyphs_with_self_intersections": glyphs_with_self_intersections,
+            "glyphs_with_magic_triangle_violations": glyphs_with_magic_triangle,
             "glyphs_with_collapsed_handles": glyphs_with_collapsed,
             "glyphs_with_bunched_nodes": glyphs_with_bunched,
-            "worst": handle_issues.iter().take(limit).map(|(collapsed, bunched, name)| {
+            "worst": handle_issues.iter().take(limit).map(|(sx, mt, collapsed, bunched, name)| {
                 json!({
                     "glyph": name,
+                    "self_intersections": sx,
+                    "magic_triangle_violations": mt,
                     "collapsed_handles": collapsed,
                     "bunched_smooth_nodes": bunched,
                 })
@@ -646,6 +667,21 @@ struct BunchedSmoothNode {
     chord: f64,
 }
 
+struct SelfIntersection {
+    contour: usize,
+    segment_a: usize,
+    segment_b: usize,
+    at: Point,
+    kind: &'static str,
+}
+
+struct MagicTriangleViolation {
+    contour: usize,
+    segment: usize,
+    at: Point,
+    reason: &'static str,
+}
+
 struct UnderlayMismatchSummary {
     glyph: String,
     iou_permille: u64,
@@ -689,9 +725,148 @@ fn record_collapsed_handle(
     });
 }
 
+fn cross2(a: kurbo::Vec2, b: kurbo::Vec2) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+fn segment_intersection_point(a0: Point, a1: Point, b0: Point, b1: Point) -> Option<Point> {
+    if a0.x.max(a1.x) < b0.x.min(b1.x) - 1e-6
+        || b0.x.max(b1.x) < a0.x.min(a1.x) - 1e-6
+        || a0.y.max(a1.y) < b0.y.min(b1.y) - 1e-6
+        || b0.y.max(b1.y) < a0.y.min(a1.y) - 1e-6
+    {
+        return None;
+    }
+    let r = a1 - a0;
+    let s = b1 - b0;
+    let denom = cross2(r, s);
+    let qmp = b0 - a0;
+    if denom.abs() > 1e-9 {
+        let t = cross2(qmp, s) / denom;
+        let u = cross2(qmp, r) / denom;
+        if t > 1e-4 && t < 1.0 - 1e-4 && u > 1e-4 && u < 1.0 - 1e-4 {
+            return Some(a0 + r * t);
+        }
+        return None;
+    }
+    // Collinear overlap check (catches zero-width 180-degree collinear folds).
+    let r_len = r.hypot();
+    let s_len = s.hypot();
+    if r_len < 1e-6 || s_len < 1e-6 {
+        return None;
+    }
+    let perp = cross2(qmp, r).abs() / r_len;
+    if perp > 1e-2 {
+        return None;
+    }
+    let u_dir = r / r_len;
+    let tb0 = (b0 - a0).dot(u_dir);
+    let tb1 = (b1 - a0).dot(u_dir);
+    let lo = tb0.min(tb1).max(0.0);
+    let hi = tb0.max(tb1).min(r_len);
+    if hi - lo > 0.5 {
+        Some(a0 + u_dir * (0.5 * (lo + hi)))
+    } else {
+        None
+    }
+}
+
+fn intra_cubic_loop_or_cusp(seg: &curve::Cubic) -> Option<Point> {
+    if seg.straight {
+        return None;
+    }
+    let p0 = seg.p0.to_vec2();
+    let p1 = seg.p1.to_vec2();
+    let p2 = seg.p2.to_vec2();
+    let p3 = seg.p3.to_vec2();
+    let a = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+    let b = 3.0 * p0 - 6.0 * p1 + 3.0 * p2;
+    let c = -3.0 * p0 + 3.0 * p1;
+    let ab = cross2(a, b);
+    if ab.abs() <= 1e-9 {
+        return None;
+    }
+    let ac = cross2(a, c);
+    let bc = cross2(b, c);
+    let s = -ac / ab;
+    let p = s * s - bc / ab;
+    let disc = s * s - 4.0 * p;
+    if disc > 1e-9 {
+        let sq = disc.sqrt();
+        let t1 = 0.5 * (s - sq);
+        let t2 = 0.5 * (s + sq);
+        if t1 > 1e-3 && t2 < 1.0 - 1e-3 && (t2 - t1) > 1e-3 {
+            return Some(seg.eval(t1));
+        }
+    } else if disc >= -1e-7 {
+        let tc = 0.5 * s;
+        if tc > 1e-3 && tc < 1.0 - 1e-3 {
+            let chord = seg.p0.distance(seg.p3);
+            let deriv = 3.0 * a * tc * tc + 2.0 * b * tc + c;
+            if deriv.hypot() < 1e-3 * chord.max(1.0) {
+                return Some(seg.eval(tc));
+            }
+        }
+    }
+    None
+}
+
+fn magic_triangle_violation(seg: &curve::Cubic) -> Option<&'static str> {
+    if seg.straight {
+        return None;
+    }
+    let chord = seg.p3 - seg.p0;
+    let chord_len = chord.hypot();
+    if chord_len < 2.0 {
+        return None;
+    }
+    let u1 = seg.p1 - seg.p0;
+    let u2 = seg.p2 - seg.p3;
+    let l1 = u1.hypot();
+    let l2 = u2.hypot();
+    // 1. Crossed handles: (p0 -> p1) strictly crosses (p3 -> p2).
+    let denom = cross2(u1, -u2);
+    if denom.abs() > 1e-9 {
+        let qmp = seg.p2 - seg.p0;
+        let t = cross2(qmp, -u2) / denom;
+        let u = cross2(qmp, u1) / denom;
+        if t > 0.02 && t < 0.98 && u > 0.02 && u < 0.98 {
+            return Some("crossed_handles");
+        }
+    }
+    // 2. Retrograde handle pointing strongly backward against segment chord.
+    if (l1 >= 2.0 && u1.dot(chord) < -0.25 * l1 * chord_len)
+        || (l2 >= 2.0 && (-u2).dot(chord) < -0.25 * l2 * chord_len)
+    {
+        return Some("retrograde_handle");
+    }
+    // 3. Single-sign arc tangent-apex overshoot (Magic Triangle).
+    let s1 = cross2(chord, u1);
+    let s2 = cross2(chord, u2);
+    if s1 * s2 > 0.0 {
+        let ray_denom = cross2(u1, u2);
+        if ray_denom.abs() > 1e-9 {
+            let alpha = cross2(chord, u2) / ray_denom;
+            let beta = cross2(chord, u1) / ray_denom;
+            if alpha > 0.0
+                && beta > 0.0
+                && ((alpha < 0.98 && (1.0 - alpha) * l1 > 1.0)
+                    || (beta < 0.98 && (1.0 - beta) * l2 > 1.0))
+            {
+                return Some("tangent_overshoot");
+            }
+        }
+    }
+    None
+}
+
 fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
+    use std::collections::BTreeSet;
+
     let mut collapsed = Vec::<CollapsedHandle>::new();
     let mut bunched = Vec::<BunchedSmoothNode>::new();
+    let mut self_intersections = Vec::<SelfIntersection>::new();
+    let mut magic_violations = Vec::<MagicTriangleViolation>::new();
 
     for (contour_idx, segments) in cubics.iter().enumerate() {
         let n = segments.len();
@@ -714,6 +889,71 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
         } else {
             BUNCHED_CHORD_SMALL
         };
+
+        // Subdivide each contour into a 16-samples-per-cubic polyline ring for crossing checks.
+        let mut seen_pairs = BTreeSet::<(usize, usize)>::new();
+        let mut ring_edges: Vec<(usize, Point, Point)> = Vec::with_capacity(n * 16);
+        for (seg_idx, seg) in segments.iter().enumerate() {
+            if let Some(at) = intra_cubic_loop_or_cusp(seg)
+                && seen_pairs.insert((seg_idx, seg_idx))
+            {
+                self_intersections.push(SelfIntersection {
+                    contour: contour_idx,
+                    segment_a: seg_idx,
+                    segment_b: seg_idx,
+                    at,
+                    kind: "intra_cubic_loop",
+                });
+            }
+            if let Some(reason) = magic_triangle_violation(seg) {
+                magic_violations.push(MagicTriangleViolation {
+                    contour: contour_idx,
+                    segment: seg_idx,
+                    at: seg.eval(0.5),
+                    reason,
+                });
+            }
+            if seg.straight {
+                if seg.p0.distance_squared(seg.p3) > 1e-10 {
+                    ring_edges.push((seg_idx, seg.p0, seg.p3));
+                }
+            } else {
+                let mut prev_pt = seg.p0;
+                for step in 1..=16_u32 {
+                    let cur_pt = seg.eval(f64::from(step) / 16.0);
+                    if prev_pt.distance_squared(cur_pt) > 1e-10 {
+                        ring_edges.push((seg_idx, prev_pt, cur_pt));
+                        prev_pt = cur_pt;
+                    }
+                }
+            }
+        }
+        let m = ring_edges.len();
+        for (i, &(seg_a, a0, a1)) in ring_edges.iter().enumerate() {
+            for (j, &(seg_b, b0, b1)) in ring_edges.iter().enumerate().skip(i + 1) {
+                if j == i + 1 || (i == 0 && j + 1 == m) {
+                    continue;
+                }
+                let key = (seg_a.min(seg_b), seg_a.max(seg_b));
+                if seen_pairs.contains(&key) {
+                    continue;
+                }
+                if let Some(at) = segment_intersection_point(a0, a1, b0, b1) {
+                    seen_pairs.insert(key);
+                    self_intersections.push(SelfIntersection {
+                        contour: contour_idx,
+                        segment_a: key.0,
+                        segment_b: key.1,
+                        at,
+                        kind: if key.0 == key.1 {
+                            "intra_cubic_loop"
+                        } else {
+                            "crossing"
+                        },
+                    });
+                }
+            }
+        }
 
         for (seg_idx, seg) in segments.iter().enumerate() {
             let prev = &segments[(seg_idx + n - 1) % n];
@@ -738,15 +978,17 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
                     } else {
                         1.0
                     };
-                    record_collapsed_handle(
-                        &mut collapsed,
-                        contour_idx,
-                        seg_idx,
-                        seg.p0,
-                        true,
-                        ratio,
-                        rel_in.min(rel_out),
-                    );
+                    if rel_in.min(rel_out) < 0.25 {
+                        record_collapsed_handle(
+                            &mut collapsed,
+                            contour_idx,
+                            seg_idx,
+                            seg.p0,
+                            true,
+                            ratio,
+                            rel_in.min(rel_out),
+                        );
+                    }
                 }
             }
 
@@ -828,9 +1070,34 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
     });
     bunched.truncate(MAX_HANDLE_HEALTH_ENTRIES);
 
+    let self_intersection_count = self_intersections.len();
+    self_intersections.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
+    let magic_triangle_violation_count = magic_violations.len();
+    magic_violations.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
     json!({
+        "self_intersection_count": self_intersection_count,
+        "magic_triangle_violation_count": magic_triangle_violation_count,
         "collapsed_count": collapsed_count,
         "bunched_count": bunched_count,
+        "self_intersections": self_intersections.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment_a": entry.segment_a,
+                "segment_b": entry.segment_b,
+                "at": [round_1(entry.at.x), round_1(entry.at.y)],
+                "kind": entry.kind,
+            })
+        }).collect::<Vec<_>>(),
+        "magic_triangle_violations": magic_violations.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "at": [round_1(entry.at.x), round_1(entry.at.y)],
+                "reason": entry.reason,
+            })
+        }).collect::<Vec<_>>(),
         "collapsed_handles": collapsed.iter().map(|entry| {
             json!({
                 "contour": entry.contour,
@@ -1694,6 +1961,129 @@ mod tests {
                 >= 1,
             "font audit must aggregate collapsed handles: {}",
             bad_audit["handle_health"]
+        );
+    }
+
+    #[test]
+    fn handle_health_flags_twisted_b_ear_loop_and_magic_triangle_overshoot() {
+        let mut project = Project::load(&fonts::designspace()).expect("the designspace loads");
+        let source = project.document_sources().next().unwrap().id();
+        let default = project.document_source(source).unwrap().default_layer();
+
+        // Reproduce `B`'s old twisted self-overlapping ear loop with 0.0-degree collinear smooth
+        // handles: p0(64,696) -> p1(220,558) -> p2(220,618) -> p3(218,258) -> p4(600,258) -> p5(600,720).
+        // `p1 -> p2` shoots straight down `(220, 518)` against an upward chord `+60`, looping back
+        // across `seg[0]`.
+        let twisted_b = cubic_contour(&[
+            (
+                Point::new(64.0, 624.0),
+                Point::new(220.0, 598.0),
+                Point::new(220.0, 558.0),
+            ),
+            (
+                Point::new(220.0, 518.0),
+                Point::new(220.0, 658.0),
+                Point::new(220.0, 618.0),
+            ),
+            (
+                Point::new(220.0, 480.0),
+                Point::new(218.0, 380.0),
+                Point::new(218.0, 258.0),
+            ),
+            (
+                Point::new(218.0, 180.0),
+                Point::new(500.0, 180.0),
+                Point::new(600.0, 258.0),
+            ),
+            (
+                Point::new(680.0, 330.0),
+                Point::new(680.0, 650.0),
+                Point::new(600.0, 720.0),
+            ),
+            (
+                Point::new(450.0, 760.0),
+                Point::new(64.0, 760.0),
+                Point::new(64.0, 696.0),
+            ),
+        ]);
+        project
+            .edit_document_layer("B", &default, |draft| {
+                draft.replace_generated_contours(&[twisted_b])?;
+                Ok(())
+            })
+            .expect("install twisted B");
+
+        let report = analyze_project_glyph(&project, source, "B", None).expect("analyze twisted B");
+        let health = &report["handle_health"];
+        assert!(
+            health["self_intersection_count"].as_u64().unwrap_or(0) >= 1,
+            "twisted B ear loop must report self_intersection_count >= 1: {health}"
+        );
+        assert!(
+            !health["self_intersections"]
+                .as_array()
+                .expect("self_intersections array")
+                .is_empty(),
+            "twisted B must list self_intersections: {health}"
+        );
+        assert!(
+            health["magic_triangle_violation_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "twisted B retrograde handle must trigger magic_triangle_violation_count >= 1: {health}"
+        );
+
+        let font_audit = analyze_project_font(&project, source, 10).expect("audit font");
+        assert!(
+            font_audit["handle_health"]["glyphs_with_self_intersections"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "font audit must aggregate self-intersections: {}",
+            font_audit["handle_health"]
+        );
+
+        // Clean convex oval reports zero self-intersections and zero Magic Triangle violations.
+        let kappa = 0.552_284_749_8_f64;
+        let clean = cubic_contour(&[
+            (
+                Point::new(300.0 - 200.0 * kappa, 700.0),
+                Point::new(100.0, 400.0 + 300.0 * kappa),
+                Point::new(100.0, 400.0),
+            ),
+            (
+                Point::new(100.0, 400.0 - 300.0 * kappa),
+                Point::new(300.0 - 200.0 * kappa, 100.0),
+                Point::new(300.0, 100.0),
+            ),
+            (
+                Point::new(300.0 + 200.0 * kappa, 100.0),
+                Point::new(500.0, 400.0 - 300.0 * kappa),
+                Point::new(500.0, 400.0),
+            ),
+            (
+                Point::new(500.0, 400.0 + 300.0 * kappa),
+                Point::new(300.0 + 200.0 * kappa, 700.0),
+                Point::new(300.0, 700.0),
+            ),
+        ]);
+        project
+            .edit_document_layer("B", &default, |draft| {
+                draft.replace_generated_contours(&[clean])?;
+                Ok(())
+            })
+            .expect("install clean contour");
+
+        let clean_report =
+            analyze_project_glyph(&project, source, "B", None).expect("analyze clean contour");
+        assert_eq!(
+            clean_report["handle_health"]["self_intersection_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            clean_report["handle_health"]["magic_triangle_violation_count"].as_u64(),
+            Some(0)
         );
     }
 }
