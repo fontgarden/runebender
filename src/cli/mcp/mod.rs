@@ -1193,7 +1193,7 @@ fn handle_trace_image_proposal(
             .filter(|s| !s.is_empty())
             .ok_or("image_path is required")?;
         let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("strip");
-        let default_profile = if mode == "specimen" { "wild" } else { "clean" };
+        let default_profile = if mode == "specimen" { "photo" } else { "clean" };
         let profile_name = args
             .get("profile")
             .and_then(|v| v.as_str())
@@ -1849,6 +1849,7 @@ mod proof_export_tests {
         assert_eq!(specimen.mode, TraceModeChoice::Organic);
         assert_eq!(specimen.standard, DesignStandard::FontGarden);
         assert_eq!(specimen.smooth_keep_corner_deg, 180.0);
+        assert!(!specimen.recover_valleys);
         assert_eq!(specimen.target_x_height, Some(560.0));
         assert_eq!(specimen.target_cap_height, Some(768.0));
 
@@ -1883,18 +1884,18 @@ mod proof_export_tests {
         assert_eq!(organic.target_cap_height, Some(700.0));
 
         let explicit = resolve_trace_quality(
-            TraceProfile::Wild,
+            TraceProfile::Photo,
             true,
             DesignStandard::FontGarden,
             DesignStyle::Organic,
             None,
             Some(95.0),
-            Some(false),
+            Some(true),
             None,
             None,
         );
         assert_eq!(explicit.smooth_keep_corner_deg, 95.0);
-        assert!(!explicit.recover_valleys);
+        assert!(explicit.recover_valleys);
     }
 
     #[test]

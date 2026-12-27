@@ -23,14 +23,14 @@ Never overwrite a green or yellow designer-graded glyph, never overwrite non-pur
 2. Measure line baselines to sub-pixel accuracy and compute `px_per_upm` from reliable cap-height or x-height anchors.
 3. Crop each observed character with generous vertical padding and explicitly mask sibling bounding boxes before tracing so concave shapes such as `(`, `)`, `F`, `j`, and `R` never capture adjacent ink.
 
-## 3. Trace and audit hero glyphs first
+## 3. Trace and audit hero glyphs directly from the specimen first
 
 1. Start with the structural hero glyphs (`H`, `n` or `u`, `o` or `a`) so stems, arches, bowls, terminals, and contrast are verified before scaling out.
-2. Set the empty font's family name and vertical metrics once with `specimen_populate` (`glyphs: []`, `authorization: "user-approved"`), then trace and stream each hero crop directly in-process via `trace_image_proposal` (`mode: "specimen"`, `crop_px`, `sibling_boxes_px`, `baseline_y_px`, `px_per_upm`, `trace_mode: "organic"`, `recover_valleys: true`, `populate: true`, `authorization: "user-approved"`) or headlessly via `runebender trace --mode specimen --trace-mode organic --recover-valleys`.
-3. When a specimen crop is under 90 px tall, heavily degraded, or contains ink-bled micro-counters or diagonal cut-in notches (such as Jugendstil `u` or uncial `H`), generate a 1024 px pure black-on-white restored master image with Nano Banana and pass it via `restored_image_path` (or `--restored-image`) so the 1024 px master is automatically calibrated to the exact sub-pixel baseline and ink box of `crop_px` while placing the authentic grayscale specimen `LayerImage` underneath.
+2. Set the empty font's family name and vertical metrics once with `specimen_populate` (`glyphs: []`, `authorization: "user-approved"`), then trace and stream each observed hero crop **directly from the specimen scan** via `trace_image_proposal` (`mode: "specimen"`, `profile: "photo"`, `crop_px`, `sibling_boxes_px`, `baseline_y_px`, `px_per_upm`, `trace_mode: "organic"`, `populate: true`, `authorization: "user-approved"`) or headlessly via `runebender trace --mode specimen`.
+3. Never run Nano Banana over clear observed specimen characters: `img2bez`'s `photo` profile already upscales low-resolution crops, de-textures paper/JPEG grain, refines handles against the source pixels, and preserves authentic proportions and decorative eyelets with minimal nodes (`~10–25` on-curve points per glyph). Reserve `restored_image_path` (`--restored-image`) strictly for characters whose ink is physically torn, missing, or illegible in the scan, and opt into `recover_valleys: true` (`--recover-valleys`) only when a severely ink-bled mid-gray valley fails to open under `photo` tracing.
 4. Check `curve_audit` returned by `trace_image_proposal` and audit every hero glyph visually with `analyze_glyph` and `proof` using `annotate: ["underlay", "points", "curvature", "continuity"]`.
-5. Confirm `line_segment_count == 0` for organic styles, `kink_count == 0`, `bunched_node_count == 0`, `non_hv_extrema_count == 0`, and faithful alignment against the smooth grayscale scan underlay including subtle ink notches and diagonal cut-ins.
-6. Refine any failing hero glyph and re-stream with `trace_image_proposal` (`populate: true`) or `specimen_populate` (`overwrite_drafts: true`) until every hero glyph passes.
+5. Confirm compact on-curve node counts, `line_segment_count == 0` for organic styles, `kink_count == 0`, `bunched_node_count == 0`, `non_hv_extrema_count == 0`, and faithful 1:1 visual alignment against the grayscale scan underlay.
+6. Refine any failing crop box or sibling mask and re-stream with `trace_image_proposal` (`populate: true`) or `specimen_populate` (`overwrite_drafts: true`) until every hero glyph looks hand-drawn and faithful to the input.
 
 ## 4. Stream remaining observed glyphs live
 

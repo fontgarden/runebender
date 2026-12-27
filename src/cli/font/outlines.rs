@@ -247,9 +247,9 @@ pub(in crate::cli) struct TraceArgs {
     /// Target glyph name (required for `single`, `strip`, and `specimen` modes).
     #[arg(long)]
     glyph: Option<String>,
-    /// Tracing profile: `clean`, `wild`, or `photo`.
-    #[arg(long, default_value = "clean")]
-    profile: String,
+    /// Tracing profile: `clean`, `wild`, or `photo` (defaults to `photo` in `specimen` mode, `clean` otherwise).
+    #[arg(long)]
+    profile: Option<String>,
     /// Additional calibration, specimen, sheet, and output flags.
     #[command(flatten)]
     extra: Box<TraceExtraArgs>,
@@ -312,10 +312,10 @@ struct TraceExtraArgs {
     /// Minimum turn angle in degrees that keeps a sharp corner in `organic` or `balanced` trace mode.
     #[arg(long)]
     keep_corner_deg: Option<f64>,
-    /// Enable optical valley deconvolution (defaults to enabled in `specimen` mode).
+    /// Enable optical valley deconvolution for severely ink-bled mid-gray notches (off by default).
     #[arg(long, conflicts_with = "no_recover_valleys")]
     recover_valleys: bool,
-    /// Disable optical valley deconvolution even in `specimen` mode.
+    /// Disable optical valley deconvolution explicitly.
     #[arg(long, conflicts_with = "recover_valleys")]
     no_recover_valleys: bool,
     /// Bottom font y in `single` mode.
@@ -668,7 +668,13 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     };
 
     let extra = &args.extra;
-    let profile = TraceProfile::from_name(&args.profile).map_err(CliError::usage)?;
+    let default_profile = if args.mode == "specimen" {
+        "photo"
+    } else {
+        "clean"
+    };
+    let profile_raw = args.profile.as_deref().unwrap_or(default_profile);
+    let profile = TraceProfile::from_name(profile_raw).map_err(CliError::usage)?;
     let standard: runebender::font::standard::DesignStandard =
         extra.standard.parse().map_err(CliError::usage)?;
     let design_style: runebender::font::standard::DesignStyle =
