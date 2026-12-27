@@ -32,7 +32,7 @@ skrifa = "0.49.0"
 write-fonts = "0.55"
 
 # Outlines and images
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 img2bez = { git = "https://github.com/eliheuer/img2bez", rev = "80bdb2e6d0226449a5e9bf05a49b3339276020c8", default-features = false }
 kurbo = "0.13"
 # spline still uses kurbo 0.9 for hyperbezier paths.

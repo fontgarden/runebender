@@ -341,7 +341,7 @@ pub fn tools() -> Vec<agent::Tool> {
     });
     result.push(agent::Tool {
         name: "specimen_populate".into(),
-        description: "Stream 1 to 32 traced or refined specimen glyphs (with optional family metrics and calibrated background crop PNGs) directly into empty or purple-draft slots of the live editor, with one undo step per glyph and purple draft marks. Strictly refuses to overwrite green or yellow designer-graded glyphs or non-purple drawn glyphs. Never saves the font.".into(),
+        description: "Stream 0 to 32 traced or refined specimen glyphs (with optional family metrics and calibrated background crop PNGs) directly into empty or purple-draft slots of the live editor, with one undo step per glyph and purple draft marks. Passing an empty glyphs array is allowed when updating font metrics or names. Strictly refuses to overwrite green or yellow designer-graded glyphs or non-purple drawn glyphs, and preserves existing non-purple marks on empty slots. Never saves the font.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -356,7 +356,7 @@ pub fn tools() -> Vec<agent::Tool> {
                 "overwrite_drafts": {"type": "boolean", "default": true},
                 "glyphs": {
                     "type": "array",
-                    "minItems": 1,
+                    "minItems": 0,
                     "maxItems": 32,
                     "items": specimen_glyph_schema
                 }
@@ -1531,6 +1531,7 @@ fn handle_specimen_populate(
         x_height: Option<f64>,
         #[serde(default = "default_true")]
         overwrite_drafts: bool,
+        #[serde(default)]
         glyphs: Vec<GlyphEntry>,
     }
 
@@ -1553,12 +1554,13 @@ fn handle_specimen_populate(
         contours: crate::font::ImportedContours,
         crop: Option<(std::path::PathBuf, Vec<u8>, crate::font::LayerImage)>,
         note: Option<String>,
+        preserve_existing_mark: bool,
     }
 
     let request: Request =
         serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
-    if !(1..=32).contains(&request.glyphs.len()) {
-        return Err("specimen_populate accepts 1 to 32 glyphs per call".into());
+    if request.glyphs.len() > 32 {
+        return Err("specimen_populate accepts at most 32 glyphs per call".into());
     }
     if let Some(upm) = request.units_per_em
         && (!upm.is_finite() || !(16.0..=16384.0).contains(&upm))
@@ -1587,6 +1589,43 @@ fn handle_specimen_populate(
         .ok_or("unknown source")?
         .default_layer();
 
+    let current_font_info = project
+        .document_font_info(source)
+        .ok_or("unknown source")?
+        .clone();
+    let mut updated_font_info = current_font_info.clone();
+    if let Some(family) = request.family_name.as_deref().map(str::trim)
+        && !family.is_empty()
+    {
+        updated_font_info.names.family_name = Some(family.to_owned());
+    }
+    if let Some(style) = request.style_name.as_deref().map(str::trim)
+        && !style.is_empty()
+    {
+        updated_font_info.names.style_name = Some(style.to_owned());
+    }
+    if let Some(upm) = request.units_per_em {
+        updated_font_info.metrics.units_per_em = Some(upm);
+    }
+    if let Some(ascender) = request.ascender {
+        updated_font_info.metrics.ascender = Some(ascender);
+    }
+    if let Some(descender) = request.descender {
+        updated_font_info.metrics.descender = Some(descender);
+    }
+    if let Some(cap_height) = request.cap_height {
+        updated_font_info.metrics.cap_height = Some(cap_height);
+    }
+    if let Some(x_height) = request.x_height {
+        updated_font_info.metrics.x_height = Some(x_height);
+    }
+    let font_info_will_change = updated_font_info != current_font_info;
+    if request.glyphs.is_empty() && !font_info_will_change {
+        return Err(
+            "specimen_populate requires 1 to 32 glyphs or a non-empty font_info change".into(),
+        );
+    }
+
     let mut seen = std::collections::HashSet::with_capacity(request.glyphs.len());
     let mut prepared = Vec::with_capacity(request.glyphs.len());
     for entry in request.glyphs {
@@ -1594,6 +1633,8 @@ fn handle_specimen_populate(
         if trimmed.is_empty() || trimmed != entry.glyph {
             return Err("glyph name must be non-empty without surrounding whitespace".into());
         }
+        crate::font::canonical_metadata::validate_name(&entry.glyph)
+            .map_err(|error| format!("{}: {error}", entry.glyph))?;
         if !seen.insert(entry.glyph.clone()) {
             return Err(format!("duplicate glyph in batch: {}", entry.glyph));
         }
@@ -1623,7 +1664,16 @@ fn handle_specimen_populate(
             ));
         }
 
-        if let Some(layer) = project.document_layer(&entry.glyph, &default_layer) {
+        let mut preserve_existing_mark = false;
+        if project.document_glyph(&entry.glyph).is_some() {
+            let layer = project
+                .document_layer(&entry.glyph, &default_layer)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: target layer '{}' does not exist in selected source",
+                        entry.glyph, default_layer.name
+                    )
+                })?;
             let mark = mark_label_for_layer(layer, &theme);
             if let Some(label) = mark.as_deref()
                 && matches!(label, "green" | "yellow")
@@ -1640,6 +1690,12 @@ fn handle_specimen_populate(
                     "{} already has outlines and is not a replaceable purple draft",
                     entry.glyph
                 ));
+            }
+            let has_existing_mark = mark.is_some()
+                || layer.mark_label().ok().flatten().is_some()
+                || layer.mark_color().ok().flatten().is_some();
+            if !has_drawing && has_existing_mark && mark.as_deref() != Some("purple") {
+                preserve_existing_mark = true;
             }
         }
 
@@ -1661,6 +1717,12 @@ fn handle_specimen_populate(
                 if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return Err(format!("{}: crop image must be a valid PNG", entry.glyph));
                 }
+                image::ImageReader::with_format(
+                    std::io::Cursor::new(&png_bytes),
+                    image::ImageFormat::Png,
+                )
+                .into_dimensions()
+                .map_err(|error| format!("{}: invalid crop PNG image: {error}", entry.glyph))?;
                 if !transform.iter().all(|value| value.is_finite()) {
                     return Err(format!(
                         "{}: image_transform values must be finite",
@@ -1685,47 +1747,15 @@ fn handle_specimen_populate(
             contours,
             crop,
             note: entry.note,
+            preserve_existing_mark,
         });
     }
 
     let mut font_info_changed = false;
-    if request.family_name.is_some()
-        || request.style_name.is_some()
-        || request.units_per_em.is_some()
-        || request.ascender.is_some()
-        || request.descender.is_some()
-        || request.cap_height.is_some()
-        || request.x_height.is_some()
-    {
+    if font_info_will_change {
         let outcome = project
             .edit_document_source_metadata(source, |draft| {
-                let mut info = draft.font_info().clone();
-                if let Some(family) = request.family_name.as_deref().map(str::trim)
-                    && !family.is_empty()
-                {
-                    info.names.family_name = Some(family.to_owned());
-                }
-                if let Some(style) = request.style_name.as_deref().map(str::trim)
-                    && !style.is_empty()
-                {
-                    info.names.style_name = Some(style.to_owned());
-                }
-                if let Some(upm) = request.units_per_em {
-                    info.metrics.units_per_em = Some(upm);
-                }
-                if let Some(ascender) = request.ascender {
-                    info.metrics.ascender = Some(ascender);
-                }
-                if let Some(descender) = request.descender {
-                    info.metrics.descender = Some(descender);
-                }
-                if let Some(cap_height) = request.cap_height {
-                    info.metrics.cap_height = Some(cap_height);
-                }
-                if let Some(x_height) = request.x_height {
-                    info.metrics.x_height = Some(x_height);
-                }
-                draft.set_font_info(info);
+                draft.set_font_info(updated_font_info.clone());
                 Ok(())
             })
             .map_err(|error| error.to_string())?;
@@ -1778,9 +1808,11 @@ fn handle_specimen_populate(
         if let Some(note) = item.note {
             draft.set_note(Some(note));
         }
-        draft
-            .set_mark(Some("purple"), Some(purple))
-            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        if !item.preserve_existing_mark {
+            draft
+                .set_mark(Some("purple"), Some(purple))
+                .map_err(|error| format!("{}: {error}", item.glyph))?;
+        }
         project
             .commit_document_layer_transaction(transaction)
             .map_err(|error| format!("{}: {error}", item.glyph))?;
@@ -2319,5 +2351,165 @@ mod tests {
             &json!({"script": "unknown"}),
         );
         assert_eq!(bad["ok"], false);
+    }
+
+    #[test]
+    fn specimen_populate_allows_font_info_only_prevalidates_atomically_and_preserves_non_purple_marks()
+     {
+        let mut project = Project::new_font("never-saved.ufo".into());
+        let source = project.source_id(0).unwrap();
+        let default_layer = project.document_source(source).unwrap().default_layer();
+
+        // 1. font_info-only call with glyphs: [] succeeds.
+        let metrics_only = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "family_name": "Specimen Sans",
+                "cap_height": 710.0,
+                "x_height": 515.0,
+                "glyphs": []
+            }),
+        );
+        assert_eq!(metrics_only["ok"], true, "{metrics_only}");
+        assert_eq!(metrics_only["font_info_changed"], true);
+        assert_eq!(metrics_only["populated"], json!([]));
+        let info = project.document_font_info(source).unwrap();
+        assert_eq!(info.names.family_name.as_deref(), Some("Specimen Sans"));
+        assert_eq!(info.metrics.cap_height, Some(710.0));
+        assert_eq!(info.metrics.x_height, Some(515.0));
+
+        // 2. Empty glyphs with no actual font_info change is rejected.
+        let noop = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "family_name": "Specimen Sans",
+                "glyphs": []
+            }),
+        );
+        assert_eq!(noop["ok"], false, "no-op font_info call must fail");
+
+        let square = json!([{
+            "points": [
+                {"x": 40.0, "y": 0.0, "type": "line", "smooth": false},
+                {"x": 40.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 0.0, "type": "line", "smooth": false}
+            ]
+        }]);
+
+        // 3. Atomic pre-validation: invalid glyph name or corrupt PNG in entry #2 prevents mutating font_info or glyph #1.
+        let revision_before = project.document_revision();
+        let bad_batch = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "family_name": "Should Not Apply",
+                "glyphs": [
+                    {"glyph": "u", "width": 520.0, "contours": square},
+                    {"glyph": "bad\x01name", "width": 520.0, "contours": square}
+                ]
+            }),
+        );
+        assert_eq!(
+            bad_batch["ok"], false,
+            "invalid glyph name batch must be rejected"
+        );
+        assert_eq!(
+            project.document_revision(),
+            revision_before,
+            "failed batch must not mutate project revision"
+        );
+        let bad_png_batch = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "family_name": "Should Not Apply",
+                "glyphs": [
+                    {"glyph": "u", "width": 520.0, "contours": square},
+                    {
+                        "glyph": "v",
+                        "width": 520.0,
+                        "contours": square,
+                        "crop_png_base64": "iVBORw0KGgo=",
+                        "image_transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                    }
+                ]
+            }),
+        );
+        assert_eq!(
+            bad_png_batch["ok"], false,
+            "corrupt PNG crop batch must be rejected"
+        );
+        assert_eq!(
+            project.document_revision(),
+            revision_before,
+            "failed PNG batch must not mutate project revision"
+        );
+        assert_eq!(
+            project
+                .document_font_info(source)
+                .unwrap()
+                .names
+                .family_name
+                .as_deref(),
+            Some("Specimen Sans"),
+            "failed batch must not mutate font_info"
+        );
+        assert!(
+            project
+                .document_layer("u", &default_layer)
+                .unwrap()
+                .contours()
+                .next()
+                .is_none(),
+            "failed batch must not populate earlier glyphs"
+        );
+
+        // 4. Existing empty glyph with pink mark preserves pink mark instead of clobbering to purple.
+        let pink = crate::ui::theme::ufo_rgba_for_label("pink")
+            .and_then(|rgba| crate::font::model::glyph_metadata::MarkColor::parse(&rgba))
+            .unwrap();
+        project
+            .edit_document_layer("n", &default_layer, |draft| {
+                draft.set_mark(Some("pink"), Some(pink))?;
+                Ok(())
+            })
+            .unwrap();
+        let populated_pink = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "glyphs": [
+                    {"glyph": "n", "width": 500.0, "contours": square},
+                    {"glyph": "o", "width": 510.0, "contours": square}
+                ]
+            }),
+        );
+        assert_eq!(populated_pink["ok"], true, "{populated_pink}");
+        assert_eq!(
+            project
+                .document_layer("n", &default_layer)
+                .unwrap()
+                .mark_label()
+                .unwrap(),
+            Some("pink"),
+            "existing non-purple mark on an empty glyph must be preserved"
+        );
+        assert_eq!(
+            project
+                .document_layer("o", &default_layer)
+                .unwrap()
+                .mark_label()
+                .unwrap(),
+            Some("purple"),
+            "unmarked slot should receive the purple draft mark"
+        );
     }
 }

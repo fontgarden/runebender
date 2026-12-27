@@ -936,6 +936,232 @@ fn announce_client_hello(path: &Path, connected: &McpSession) {
 }
 
 #[cfg(unix)]
+fn resolve_trace_quality(
+    profile: runebender::formats::image_trace::TraceProfile,
+    is_specimen: bool,
+    explicit_trace_mode: Option<runebender::formats::image_trace::TraceModeChoice>,
+    explicit_keep_corner_deg: Option<f64>,
+    explicit_recover_valleys: Option<bool>,
+    target_x_height: Option<f64>,
+    target_cap_height: Option<f64>,
+) -> runebender::formats::image_trace::TraceQualityOptions {
+    use runebender::formats::image_trace::{TraceModeChoice, TraceQualityOptions};
+
+    let mut q = if is_specimen {
+        TraceQualityOptions::specimen_default()
+    } else {
+        TraceQualityOptions::legacy_for_profile(profile)
+    };
+    if let Some(m) = explicit_trace_mode {
+        q.mode = m;
+        q.allow_off_grid_handles =
+            matches!(m, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
+    }
+    if let Some(deg) = explicit_keep_corner_deg {
+        q.smooth_keep_corner_deg = deg;
+    } else if is_specimen || matches!(q.mode, TraceModeChoice::Organic) {
+        q.smooth_keep_corner_deg = 180.0;
+    }
+    if let Some(rv) = explicit_recover_valleys {
+        q.recover_valleys = rv;
+    }
+    q.target_x_height = target_x_height;
+    q.target_cap_height = target_cap_height;
+    q
+}
+
+#[cfg(unix)]
+fn infer_glyph_codepoint(name: &str) -> Option<u32> {
+    let mut chars = name.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return Some(u32::from(ch));
+    }
+    if let Some(hex) = name.strip_prefix("uni")
+        && hex.len() == 4
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+        && char::from_u32(code).is_some()
+    {
+        return Some(code);
+    }
+    if let Some(hex) = name.strip_prefix('u')
+        && (4..=6).contains(&hex.len())
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+        && char::from_u32(code).is_some()
+    {
+        return Some(code);
+    }
+    let ch = match name {
+        "space" => ' ',
+        "exclam" => '!',
+        "quotedbl" => '"',
+        "numbersign" => '#',
+        "dollar" => '$',
+        "percent" => '%',
+        "ampersand" => '&',
+        "quotesingle" => '\'',
+        "parenleft" => '(',
+        "parenright" => ')',
+        "asterisk" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "hyphen" => '-',
+        "period" => '.',
+        "slash" => '/',
+        "zero" => '0',
+        "one" => '1',
+        "two" => '2',
+        "three" => '3',
+        "four" => '4',
+        "five" => '5',
+        "six" => '6',
+        "seven" => '7',
+        "eight" => '8',
+        "nine" => '9',
+        "colon" => ':',
+        "semicolon" => ';',
+        "less" => '<',
+        "equal" => '=',
+        "greater" => '>',
+        "question" => '?',
+        "at" => '@',
+        "bracketleft" => '[',
+        "backslash" => '\\',
+        "bracketright" => ']',
+        "asciicircum" => '^',
+        "underscore" => '_',
+        "grave" => '`',
+        "braceleft" => '{',
+        "bar" => '|',
+        "braceright" => '}',
+        "asciitilde" => '~',
+        "exclamdown" => '\u{00A1}',
+        "cent" => '\u{00A2}',
+        "sterling" => '\u{00A3}',
+        "currency" => '\u{00A4}',
+        "yen" => '\u{00A5}',
+        "brokenbar" => '\u{00A6}',
+        "section" => '\u{00A7}',
+        "dieresis" => '\u{00A8}',
+        "copyright" => '\u{00A9}',
+        "ordfeminine" => '\u{00AA}',
+        "guillemotleft" => '\u{00AB}',
+        "logicalnot" => '\u{00AC}',
+        "registered" => '\u{00AE}',
+        "macron" => '\u{00AF}',
+        "degree" => '\u{00B0}',
+        "plusminus" => '\u{00B1}',
+        "acute" => '\u{00B4}',
+        "mu" => '\u{00B5}',
+        "paragraph" => '\u{00B6}',
+        "periodcentered" => '\u{00B7}',
+        "cedilla" => '\u{00B8}',
+        "ordmasculine" => '\u{00BA}',
+        "guillemotright" => '\u{00BB}',
+        "questiondown" => '\u{00BF}',
+        "Agrave" => '\u{00C0}',
+        "Aacute" => '\u{00C1}',
+        "Acircumflex" => '\u{00C2}',
+        "Atilde" => '\u{00C3}',
+        "Adieresis" => '\u{00C4}',
+        "Aring" => '\u{00C5}',
+        "AE" => '\u{00C6}',
+        "Ccedilla" => '\u{00C7}',
+        "Egrave" => '\u{00C8}',
+        "Eacute" => '\u{00C9}',
+        "Ecircumflex" => '\u{00CA}',
+        "Edieresis" => '\u{00CB}',
+        "Igrave" => '\u{00CC}',
+        "Iacute" => '\u{00CD}',
+        "Icircumflex" => '\u{00CE}',
+        "Idieresis" => '\u{00CF}',
+        "Eth" => '\u{00D0}',
+        "Ntilde" => '\u{00D1}',
+        "Ograve" => '\u{00D2}',
+        "Oacute" => '\u{00D3}',
+        "Ocircumflex" => '\u{00D4}',
+        "Otilde" => '\u{00D5}',
+        "Odieresis" => '\u{00D6}',
+        "multiply" => '\u{00D7}',
+        "Oslash" => '\u{00D8}',
+        "Ugrave" => '\u{00D9}',
+        "Uacute" => '\u{00DA}',
+        "Ucircumflex" => '\u{00DB}',
+        "Udieresis" => '\u{00DC}',
+        "Yacute" => '\u{00DD}',
+        "Thorn" => '\u{00DE}',
+        "germandbls" => '\u{00DF}',
+        "agrave" => '\u{00E0}',
+        "aacute" => '\u{00E1}',
+        "acircumflex" => '\u{00E2}',
+        "atilde" => '\u{00E3}',
+        "adieresis" => '\u{00E4}',
+        "aring" => '\u{00E5}',
+        "ae" => '\u{00E6}',
+        "ccedilla" => '\u{00E7}',
+        "egrave" => '\u{00E8}',
+        "eacute" => '\u{00E9}',
+        "ecircumflex" => '\u{00EA}',
+        "edieresis" => '\u{00EB}',
+        "igrave" => '\u{00EC}',
+        "iacute" => '\u{00ED}',
+        "icircumflex" => '\u{00EE}',
+        "idieresis" => '\u{00EF}',
+        "eth" => '\u{00F0}',
+        "ntilde" => '\u{00F1}',
+        "ograve" => '\u{00F2}',
+        "oacute" => '\u{00F3}',
+        "ocircumflex" => '\u{00F4}',
+        "otilde" => '\u{00F5}',
+        "odieresis" => '\u{00F6}',
+        "divide" => '\u{00F7}',
+        "oslash" => '\u{00F8}',
+        "ugrave" => '\u{00F9}',
+        "uacute" => '\u{00FA}',
+        "ucircumflex" => '\u{00FB}',
+        "udieresis" => '\u{00FC}',
+        "yacute" => '\u{00FD}',
+        "thorn" => '\u{00FE}',
+        "ydieresis" => '\u{00FF}',
+        "dotlessi" | "idotless" => '\u{0131}',
+        "Lslash" => '\u{0141}',
+        "lslash" => '\u{0142}',
+        "OE" => '\u{0152}',
+        "oe" => '\u{0153}',
+        "Scaron" => '\u{0160}',
+        "scaron" => '\u{0161}',
+        "Ydieresis" => '\u{0178}',
+        "Zcaron" => '\u{017D}',
+        "zcaron" => '\u{017E}',
+        "florin" => '\u{0192}',
+        "Germandbls" => '\u{1E9E}',
+        "endash" => '\u{2013}',
+        "emdash" => '\u{2014}',
+        "quoteleft" => '\u{2018}',
+        "quoteright" => '\u{2019}',
+        "quotesinglbase" => '\u{201A}',
+        "quotedblleft" => '\u{201C}',
+        "quotedblright" => '\u{201D}',
+        "quotedblbase" => '\u{201E}',
+        "dagger" => '\u{2020}',
+        "daggerdbl" => '\u{2021}',
+        "bullet" => '\u{2022}',
+        "ellipsis" => '\u{2026}',
+        "perthousand" => '\u{2030}',
+        "guilsinglleft" => '\u{2039}',
+        "guilsinglright" => '\u{203A}',
+        "Euro" => '\u{20AC}',
+        "trademark" => '\u{2122}',
+        "minus" => '\u{2212}',
+        "fi" => '\u{FB01}',
+        "fl" => '\u{FB02}',
+        _ => return None,
+    };
+    Some(u32::from(ch))
+}
+
+#[cfg(unix)]
 fn handle_trace_image_proposal(
     args: &serde_json::Value,
     connected: &std::sync::Arc<McpSession>,
@@ -943,7 +1169,7 @@ fn handle_trace_image_proposal(
     use base64::Engine as _;
     use runebender::formats::image_trace::{
         ContactSheetTraceOptions, ReferenceVerticalBounds, SheetCellSpec, SingleTraceOptions,
-        SpecimenCropOptions, StripTraceOptions, TraceModeChoice, TraceProfile, TraceQualityOptions,
+        SpecimenCropOptions, StripTraceOptions, TraceModeChoice, TraceProfile,
         extract_calibrated_crop_png_masked, read_draft_image_bytes,
         trace_calibrated_strip_draft_with_quality, trace_contact_sheet_drafts_with_quality,
         trace_single_glyph_draft_with_quality, trace_specimen_crop_draft,
@@ -983,29 +1209,8 @@ fn handle_trace_image_proposal(
             .and_then(|v| v.as_str())
             .map(TraceModeChoice::from_name)
             .transpose()?;
-        let keep_corner_deg = args
-            .get("keep_corner_deg")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(65.0);
+        let explicit_keep_corner_deg = args.get("keep_corner_deg").and_then(|v| v.as_f64());
         let explicit_recover_valleys = args.get("recover_valleys").and_then(|v| v.as_bool());
-
-        let resolve_quality = |is_specimen: bool| -> TraceQualityOptions {
-            let mut q = if is_specimen {
-                TraceQualityOptions::specimen_default()
-            } else {
-                TraceQualityOptions::legacy_for_profile(profile)
-            };
-            if let Some(m) = explicit_trace_mode {
-                q.mode = m;
-                q.allow_off_grid_handles =
-                    matches!(m, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
-            }
-            q.smooth_keep_corner_deg = keep_corner_deg;
-            if let Some(rv) = explicit_recover_valleys {
-                q.recover_valleys = rv;
-            }
-            q
-        };
 
         let with_source = |mut payload: serde_json::Value| {
             if let Some(id) = source {
@@ -1046,10 +1251,23 @@ fn handle_trace_image_proposal(
                 font_info["error"].as_str().unwrap_or("not connected")
             ));
         }
-        let cap_height = font_info["cap_height"]
-            .as_f64()
+        let target_x_height = font_info["x_height"].as_f64();
+        let target_cap_height = font_info["cap_height"].as_f64();
+        let cap_height = target_cap_height
             .or_else(|| font_info["ascender"].as_f64())
             .unwrap_or(700.0);
+
+        let resolve_quality = |is_specimen: bool| {
+            resolve_trace_quality(
+                profile,
+                is_specimen,
+                explicit_trace_mode,
+                explicit_keep_corner_deg,
+                explicit_recover_valleys,
+                target_x_height,
+                target_cap_height,
+            )
+        };
 
         let parse_rect4 = |val: &serde_json::Value, label: &str| -> Result<[u32; 4], String> {
             let arr = val.as_array().filter(|a| a.len() == 4).ok_or_else(|| {
@@ -1337,14 +1555,14 @@ fn handle_trace_image_proposal(
                     "image_transform": coeffs,
                     "note": reason,
                 });
-                if drafts.len() == 1 {
-                    if let Some(cp) = explicit_codepoint {
-                        item["codepoint"] = json!(cp);
-                    } else if draft.glyph.chars().count() == 1
-                        && let Some(ch) = draft.glyph.chars().next()
-                    {
-                        item["codepoint"] = json!(u32::from(ch));
-                    }
+                let codepoint = if drafts.len() == 1 {
+                    explicit_codepoint
+                        .or_else(|| infer_glyph_codepoint(&draft.glyph).map(u64::from))
+                } else {
+                    infer_glyph_codepoint(&draft.glyph).map(u64::from)
+                };
+                if let Some(cp) = codepoint {
+                    item["codepoint"] = json!(cp);
                 }
                 pop_glyphs.push(item);
             }
@@ -1578,5 +1796,70 @@ mod proof_export_tests {
         symlink(&root, root.join("directory-link")).unwrap();
         assert!(ProofDirectory::open(&root.join("directory-link")).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trace_quality_defaults_to_smooth_180_and_aligns_font_metrics() {
+        use super::resolve_trace_quality;
+        use runebender::formats::image_trace::{TraceModeChoice, TraceProfile};
+
+        let specimen = resolve_trace_quality(
+            TraceProfile::Wild,
+            true,
+            None,
+            None,
+            None,
+            Some(520.0),
+            Some(720.0),
+        );
+        assert_eq!(specimen.mode, TraceModeChoice::Organic);
+        assert_eq!(specimen.smooth_keep_corner_deg, 180.0);
+        assert_eq!(specimen.target_x_height, Some(520.0));
+        assert_eq!(specimen.target_cap_height, Some(720.0));
+
+        let organic = resolve_trace_quality(
+            TraceProfile::Clean,
+            false,
+            Some(TraceModeChoice::Organic),
+            None,
+            None,
+            Some(500.0),
+            Some(700.0),
+        );
+        assert_eq!(organic.smooth_keep_corner_deg, 180.0);
+        assert_eq!(organic.target_x_height, Some(500.0));
+        assert_eq!(organic.target_cap_height, Some(700.0));
+
+        let explicit = resolve_trace_quality(
+            TraceProfile::Wild,
+            true,
+            None,
+            Some(95.0),
+            Some(false),
+            None,
+            None,
+        );
+        assert_eq!(explicit.smooth_keep_corner_deg, 95.0);
+        assert!(!explicit.recover_valleys);
+    }
+
+    #[test]
+    fn infer_glyph_codepoint_covers_single_chars_agl_names_and_uni_hex() {
+        use super::infer_glyph_codepoint;
+
+        assert_eq!(infer_glyph_codepoint("A"), Some(u32::from('A')));
+        assert_eq!(infer_glyph_codepoint("ampersand"), Some(u32::from('&')));
+        assert_eq!(infer_glyph_codepoint("germandbls"), Some(0x00DF));
+        assert_eq!(infer_glyph_codepoint("AE"), Some(0x00C6));
+        assert_eq!(infer_glyph_codepoint("oe"), Some(0x0153));
+        assert_eq!(infer_glyph_codepoint("Euro"), Some(0x20AC));
+        assert_eq!(infer_glyph_codepoint("exclam"), Some(u32::from('!')));
+        assert_eq!(infer_glyph_codepoint("question"), Some(u32::from('?')));
+        assert_eq!(infer_glyph_codepoint("dollar"), Some(u32::from('$')));
+        assert_eq!(infer_glyph_codepoint("sterling"), Some(0x00A3));
+        assert_eq!(infer_glyph_codepoint("uni014B"), Some(0x014B));
+        assert_eq!(infer_glyph_codepoint("u1F600"), Some(0x1F600));
+        assert_eq!(infer_glyph_codepoint("a.alt"), None);
+        assert_eq!(infer_glyph_codepoint(".notdef"), None);
     }
 }

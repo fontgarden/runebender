@@ -1968,4 +1968,35 @@ mod tests {
         let _ = std::fs::remove_file(first);
         let _ = std::fs::remove_file(second);
     }
+
+    #[test]
+    fn file_dropped_webp_specimen_decodes_dimensions() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the Unix epoch")
+            .as_nanos();
+        let webp = std::env::temp_dir().join(format!(
+            "runebender-specimen-{}-{stamp}.webp",
+            std::process::id()
+        ));
+        image::RgbaImage::from_pixel(18, 14, image::Rgba([32, 32, 32, 255]))
+            .save_with_format(&webp, image::ImageFormat::WebP)
+            .expect("write specimen webp");
+
+        let mut app = AppState::open(None);
+        app.workspace = None;
+        app.file_dropped(webp.clone());
+        let workspace = app
+            .workspace
+            .as_ref()
+            .expect("dropping a webp specimen on Welcome opens an untitled workspace");
+        let attached = workspace
+            .dropped_specimen
+            .as_ref()
+            .expect("webp specimen decoded and attached");
+        assert_eq!(attached.path, webp);
+        assert_eq!((attached.width_px, attached.height_px), (18, 14));
+
+        let _ = std::fs::remove_file(webp);
+    }
 }

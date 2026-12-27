@@ -159,6 +159,92 @@ fn toml_runebender_command(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn extract_extra_mcp_args(args: &[String]) -> Vec<String> {
+    let Some((first, rest)) = args.split_first() else {
+        return Vec::new();
+    };
+    if first != "mcp" {
+        return Vec::new();
+    }
+    rest.iter()
+        .filter(|arg| arg.as_str() != "--live")
+        .cloned()
+        .collect()
+}
+
+fn json_runebender_extra_args(path: &Path) -> Vec<String> {
+    let Ok((bytes, _)) = guarded_file::read_regular(path, 8 << 20) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let Some(array) = root
+        .get("mcpServers")
+        .and_then(|servers| servers.get("runebender"))
+        .and_then(|server| server.get("args"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let args: Vec<String> = array
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    extract_extra_mcp_args(&args)
+}
+
+fn toml_runebender_extra_args(path: &Path) -> Vec<String> {
+    let Ok((bytes, _)) = guarded_file::read_regular(path, 8 << 20) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    let Ok(document) = text.parse::<toml_edit::Document>() else {
+        return Vec::new();
+    };
+    let Some(array) = document
+        .get("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like)
+        .and_then(|servers| servers.get("runebender"))
+        .and_then(toml_edit::Item::as_table_like)
+        .and_then(|server| server.get("args"))
+        .and_then(toml_edit::Item::as_array)
+    else {
+        return Vec::new();
+    };
+    let args: Vec<String> = array
+        .iter()
+        .filter_map(toml_edit::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    extract_extra_mcp_args(&args)
+}
+
+fn client_runebender_extra_args(client: McpClient, home: &Path) -> Vec<String> {
+    let path = client.config_path(home);
+    match client {
+        McpClient::Codex => toml_runebender_extra_args(&path),
+        _ => json_runebender_extra_args(&path),
+    }
+}
+
+fn shell_quote_binary_command(binary: &Path, subcommand: &str) -> String {
+    let bin = binary.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let escaped = bin.replace('"', "\\\"");
+        format!("\"{escaped}\" {subcommand}")
+    }
+    #[cfg(not(windows))]
+    {
+        let escaped = bin.replace('\'', "'\\''");
+        format!("'{escaped}' {subcommand}")
+    }
+}
+
 fn client_runebender_command(client: McpClient, home: &Path) -> Option<String> {
     let path = client.config_path(home);
     match client {
@@ -238,29 +324,47 @@ pub(crate) fn install_all_for_desktop(
     Ok(detect_installed_ai_clients(home, binary))
 }
 
-/// Refresh only already-configured Runebender MCP entries and skills after an app bundle move.
+/// Refresh only stale already-configured Runebender MCP entries and skills after an app bundle move.
 pub(crate) fn refresh_existing_for_desktop(
     home: &Path,
     binary: &Path,
 ) -> Result<InstalledAiClients, String> {
-    let existing_clients: Vec<McpClient> = McpClient::ALL
+    let stale_clients: Vec<McpClient> = McpClient::ALL
         .into_iter()
-        .filter(|&client| client_runebender_command(client, home).is_some())
+        .filter(|&client| {
+            client_runebender_command(client, home)
+                .as_deref()
+                .is_some_and(|cmd| !command_matches_exe(cmd, binary))
+        })
         .collect();
-    let plugin_existed = json_runebender_command(&antigravity_plugin_mcp_path(home)).is_some();
-    if !existing_clients.is_empty() {
-        install(&existing_clients, false, home, binary, &[])?;
-        sync_skills(&existing_clients, home, false, true)?;
+    let plugin_mcp_path = antigravity_plugin_mcp_path(home);
+    let plugin_stale = json_runebender_command(&plugin_mcp_path)
+        .as_deref()
+        .is_some_and(|cmd| !command_matches_exe(cmd, binary));
+    for &client in &stale_clients {
+        let extra = client_runebender_extra_args(client, home);
+        install(&[client], false, home, binary, &extra)?;
     }
-    if plugin_existed
-        || existing_clients.iter().any(|client| {
+    if !stale_clients.is_empty() {
+        sync_skills(&stale_clients, home, false, false)?;
+    }
+    if plugin_stale
+        || stale_clients.iter().any(|client| {
             matches!(
                 client,
                 McpClient::Antigravity | McpClient::AntigravityDesktop
             )
         })
     {
-        sync_antigravity_plugin(&[McpClient::Antigravity], home, binary, &[], false, true)?;
+        let plugin_extra = json_runebender_extra_args(&plugin_mcp_path);
+        sync_antigravity_plugin(
+            &[McpClient::Antigravity],
+            home,
+            binary,
+            &plugin_extra,
+            false,
+            false,
+        )?;
     }
     Ok(detect_installed_ai_clients(home, binary))
 }
@@ -467,13 +571,12 @@ pub(crate) fn sync_antigravity_plugin(
     .map_err(|e| format!("serialize sidecar.json: {e}"))?
         + "\n";
 
-    let bin = binary.to_string_lossy();
     let hooks_json = serde_json::to_string_pretty(&json!({
         "runebender-session-context": {
             "SessionStart": [
                 {
                     "type": "command",
-                    "command": format!("\"{bin}\" hook session-context"),
+                    "command": shell_quote_binary_command(binary, "hook session-context"),
                     "timeout": 5
                 }
             ]
@@ -485,7 +588,7 @@ pub(crate) fn sync_antigravity_plugin(
                     "hooks": [
                         {
                             "type": "command",
-                            "command": format!("\"{bin}\" hook guard-live-ufo"),
+                            "command": shell_quote_binary_command(binary, "hook guard-live-ufo"),
                             "timeout": 5
                         }
                     ]
@@ -496,24 +599,34 @@ pub(crate) fn sync_antigravity_plugin(
     .map_err(|e| format!("serialize hooks.json: {e}"))?
         + "\n";
 
-    let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
+    // Tuple: (relative path under plugin_root, bytes, always_update_manifest).
+    // Binary-bearing generated manifests update whenever the binary path changes;
+    // user-editable docs and skills preserve customizations unless `force` is true.
+    let mut files: Vec<(PathBuf, Vec<u8>, bool)> = vec![
         (
-            plugin_root.join("plugin.json"),
+            PathBuf::from("plugin.json"),
             include_str!("../../../plugins/antigravity/plugin.json")
                 .as_bytes()
                 .to_vec(),
+            false,
         ),
-        (plugin_root.join("mcp_config.json"), mcp_config.into_bytes()),
-        (plugin_root.join("hooks.json"), hooks_json.into_bytes()),
         (
-            plugin_root.join("rules/AGENTS.md"),
+            PathBuf::from("mcp_config.json"),
+            mcp_config.into_bytes(),
+            true,
+        ),
+        (PathBuf::from("hooks.json"), hooks_json.into_bytes(), true),
+        (
+            PathBuf::from("rules/AGENTS.md"),
             include_str!("../../../plugins/antigravity/rules/AGENTS.md")
                 .as_bytes()
                 .to_vec(),
+            false,
         ),
         (
-            plugin_root.join("sidecars/runebender-editor/sidecar.json"),
+            PathBuf::from("sidecars/runebender-editor/sidecar.json"),
             sidecar_json.into_bytes(),
+            true,
         ),
     ];
 
@@ -524,31 +637,61 @@ pub(crate) fn sync_antigravity_plugin(
             format!("runebender-{}", skill.name)
         };
         files.push((
-            plugin_root.join("skills").join(name).join("SKILL.md"),
+            PathBuf::from("skills").join(name).join("SKILL.md"),
             skill.file.as_bytes().to_vec(),
+            false,
         ));
     }
 
     let mut reports = Vec::new();
-    for (path, bytes) in files {
-        let parent = path.parent().ok_or("missing plugin parent directory")?;
-        if !dry_run {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    for (relative, bytes, always_update_manifest) in files {
+        let path = plugin_root.join(&relative);
+        let mut cursor = home.to_owned();
+        let mut skipped_symlink = false;
+        let ancestor_rel = Path::new(".gemini/config/plugins/runebender")
+            .join(relative.parent().unwrap_or_else(|| Path::new("")));
+        let ancestors: Vec<_> = ancestor_rel.components().collect();
+        for (index, component) in ancestors.iter().enumerate() {
+            cursor.push(component);
+            let is_leaf_skill_dir = relative.starts_with("skills") && index + 1 == ancestors.len();
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(metadata) if metadata.is_dir() => (),
+                Ok(metadata) if metadata.file_type().is_symlink() && is_leaf_skill_dir => {
+                    reports.push((cursor.clone(), "kept symlink"));
+                    skipped_symlink = true;
+                    break;
+                }
+                Ok(_) => return Err(format!("expected a directory at {}", cursor.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !dry_run {
+                        std::fs::create_dir(&cursor)
+                            .map_err(|e| format!("create {}: {e}", cursor.display()))?;
+                    }
+                }
+                Err(error) => return Err(format!("{}: {error}", cursor.display())),
+            }
         }
+        if skipped_symlink {
+            continue;
+        }
+        let parent = path.parent().ok_or("missing plugin parent directory")?;
         let before = match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => Some(
                 guarded_file::read_regular(&path, 8 << 20)
                     .map_err(|e| format!("{}: {e:?}", path.display()))?
                     .0,
             ),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                reports.push((path, "kept symlink"));
+                continue;
+            }
             Ok(_) => return Err(format!("expected a regular file at {}", path.display())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         let action = if before.as_deref() == Some(bytes.as_slice()) {
             "current"
-        } else if before.is_some() && !force {
+        } else if before.is_some() && !force && !always_update_manifest {
             "kept customized"
         } else if dry_run {
             "would install"
@@ -883,5 +1026,186 @@ mod tests {
         assert!(full.configured_clients.contains(&"Gemini CLI"));
         assert!(full.configured_clients.contains(&"Claude"));
         assert!(full.configured_clients.contains(&"Cursor"));
+    }
+
+    #[test]
+    fn refresh_preserves_extra_args_custom_skills_and_skips_current_clients() {
+        let home = tempfile::tempdir().unwrap();
+        let old_bin = Path::new("/Volumes/Runebender 1.0/Runebender.app/Contents/MacOS/runebender");
+        let new_bin =
+            Path::new("/Applications/Runebender 2.0/Runebender.app/Contents/MacOS/runebender");
+        let extra = ["--proof-output-dir", "/tmp/proofs", "--toolset", "core"].map(str::to_owned);
+
+        // Configure Cursor as already current and Antigravity/Codex as stale with custom extra args.
+        install(&[McpClient::Cursor], false, home.path(), new_bin, &extra).unwrap();
+        let cursor_before =
+            std::fs::read_to_string(McpClient::Cursor.config_path(home.path())).unwrap();
+        install(
+            &[McpClient::AntigravityDesktop, McpClient::Codex],
+            false,
+            home.path(),
+            old_bin,
+            &extra,
+        )
+        .unwrap();
+        sync_skills(&[McpClient::AntigravityDesktop], home.path(), false, true).unwrap();
+        sync_antigravity_plugin(
+            &[McpClient::Antigravity],
+            home.path(),
+            old_bin,
+            &extra,
+            false,
+            true,
+        )
+        .unwrap();
+
+        // Customize one installed skill file and one plugin skill file.
+        let user_skill = home
+            .path()
+            .join(".gemini/config/skills/runebender/SKILL.md");
+        let plugin_skill = home
+            .path()
+            .join(".gemini/config/plugins/runebender/skills/runebender/SKILL.md");
+        std::fs::write(&user_skill, "# user customized skill").unwrap();
+        std::fs::write(&plugin_skill, "# plugin customized skill").unwrap();
+
+        let refreshed = refresh_existing_for_desktop(home.path(), new_bin).unwrap();
+        assert!(!refreshed.has_stale_binary_path);
+        assert!(refreshed.antigravity_plugin_current);
+
+        // Current Cursor config is untouched.
+        assert_eq!(
+            std::fs::read_to_string(McpClient::Cursor.config_path(home.path())).unwrap(),
+            cursor_before
+        );
+        // Stale JSON and TOML configs keep user CLI args after updating binary.
+        let ag_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(McpClient::AntigravityDesktop.config_path(home.path()))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ag_json["mcpServers"]["runebender"]["command"],
+            new_bin.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            ag_json["mcpServers"]["runebender"]["args"],
+            json!([
+                "mcp",
+                "--live",
+                "--proof-output-dir",
+                "/tmp/proofs",
+                "--toolset",
+                "core"
+            ])
+        );
+        let codex_toml: toml::Table = toml::from_str(
+            &std::fs::read_to_string(McpClient::Codex.config_path(home.path())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            codex_toml["mcp_servers"]["runebender"]["command"].as_str(),
+            Some(new_bin.to_string_lossy().as_ref())
+        );
+        let codex_args: Vec<&str> = codex_toml["mcp_servers"]["runebender"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codex_args,
+            [
+                "mcp",
+                "--live",
+                "--proof-output-dir",
+                "/tmp/proofs",
+                "--toolset",
+                "core"
+            ]
+        );
+
+        // Customized skills were NOT overwritten on automatic refresh.
+        assert_eq!(
+            std::fs::read_to_string(&user_skill).unwrap(),
+            "# user customized skill"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&plugin_skill).unwrap(),
+            "# plugin customized skill"
+        );
+
+        // Hooks shell-quote paths containing spaces.
+        let hooks: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                home.path()
+                    .join(".gemini/config/plugins/runebender/hooks.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let cmd = hooks["runebender-session-context"]["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(cmd.contains("Runebender 2.0"), "hooks command: {cmd}");
+        #[cfg(not(windows))]
+        assert_eq!(
+            cmd,
+            "'/Applications/Runebender 2.0/Runebender.app/Contents/MacOS/runebender' hook session-context"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_plugin_keeps_leaf_symlinks_and_quotes_special_chars() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target_file = outside.path().join("custom-skill.md");
+        std::fs::write(&target_file, "symlinked content").unwrap();
+
+        let skill_dir = home
+            .path()
+            .join(".gemini/config/plugins/runebender/skills/runebender");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::os::unix::fs::symlink(&target_file, skill_dir.join("SKILL.md")).unwrap();
+
+        let tricky_bin =
+            Path::new("/Volumes/O'Reilly $App/Runebender.app/Contents/MacOS/runebender");
+        let reports = sync_antigravity_plugin(
+            &[McpClient::Antigravity],
+            home.path(),
+            tricky_bin,
+            &[],
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(
+            reports
+                .iter()
+                .any(|(path, action)| path == &skill_dir.join("SKILL.md")
+                    && *action == "kept symlink"),
+            "leaf symlink inside plugin should be preserved"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "symlinked content"
+        );
+
+        let hooks: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                home.path()
+                    .join(".gemini/config/plugins/runebender/hooks.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            hooks["runebender-session-context"]["SessionStart"][0]["command"],
+            json!(
+                "'/Volumes/O'\\''Reilly $App/Runebender.app/Contents/MacOS/runebender' hook session-context"
+            ),
+            "hooks must POSIX single-quote special chars"
+        );
     }
 }

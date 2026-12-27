@@ -247,6 +247,55 @@ fn zip_sources(save: MemorySave) -> zip::result::ZipResult<Vec<u8>> {
     Ok(archive.finish()?.into_inner())
 }
 
+/// Open a UFO, designspace, or `.lilufo` / `.lilufo.json` bundle in memory.
+fn open_browser_bundle(
+    ufo_name: Option<&str>,
+    files: &[(String, Vec<u8>)],
+) -> Result<(Project, MemoryBookkeeping, Option<String>), String> {
+    let explicit_lilufo = ufo_name.is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".lilufo")
+            || lower.ends_with(".lilufo.json")
+            || lower.ends_with(".lilufo.jsonl")
+    });
+    let memory_root = if explicit_lilufo { None } else { ufo_name };
+    match open_memory_project(memory_root, files) {
+        Ok(opened) => Ok((opened.project, opened.bookkeeping, None)),
+        Err(memory_error) => {
+            if ufo_name.is_none() || explicit_lilufo {
+                let mut lilufo_jsons: Vec<(&str, &[u8])> = files
+                    .iter()
+                    .filter_map(|(path, bytes)| {
+                        (!path.contains('/') && path.to_ascii_lowercase().ends_with(".lilufo.json"))
+                            .then_some((path.as_str(), bytes.as_slice()))
+                    })
+                    .collect();
+                lilufo_jsons.sort_unstable_by_key(|(path, _)| *path);
+                match lilufo_jsons.as_slice() {
+                    [(path, bytes)] => {
+                        let text = std::str::from_utf8(bytes)
+                            .map_err(|error| format!("{path}: {error}"))?;
+                        let (project, _) = runebender::formats::lilufo::open_lilufo_json_str(text)?;
+                        return Ok((
+                            project,
+                            MemoryBookkeeping::default(),
+                            Some((*path).to_owned()),
+                        ));
+                    }
+                    [] => {}
+                    _ => {
+                        return Err(
+                            "this folder holds more than one .lilufo.json file; open one font instead"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            Err(memory_error)
+        }
+    }
+}
+
 /// The snapshot the page is writing. Only a completed write establishes its destination.
 struct PendingSave {
     revision: u64,
@@ -575,25 +624,27 @@ where
     }
     fn open_bundle(&mut self, ufo_name: Option<String>, bundle: &[u8]) -> String {
         let opened =
-            parse_bundle(bundle).and_then(|files| open_memory_project(ufo_name.as_deref(), &files));
-        let opened = match opened {
+            parse_bundle(bundle).and_then(|files| open_browser_bundle(ufo_name.as_deref(), &files));
+        let (project, bookkeeping, explicit_label) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 self.set_note(format!("Open failed: {error}"));
                 return error;
             }
         };
-        let label = opened
-            .project
-            .export_source()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
+        let label = explicit_label
+            .or_else(|| {
+                project
+                    .export_source()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| "font".into());
-        match self.install_project(opened.project, &label, opened.bookkeeping.project_files()) {
+        match self.install_project(project, &label, bookkeeping.project_files()) {
             Ok(()) => {
-                self.bookkeeping = opened.bookkeeping;
+                self.bookkeeping = bookkeeping;
                 self.recovery = MemoryRecovery::default();
-                self.ufo_root = ufo_name;
+                self.ufo_root = ufo_name.filter(|name| name.to_ascii_lowercase().ends_with(".ufo"));
                 self.pending_save = None;
                 String::new()
             }
@@ -1032,7 +1083,8 @@ impl BrowserEditor {
     pub fn state(&self) -> Result<String, JsError> {
         self.host.state().map_err(|error| JsError::new(&error))
     }
-    /// Open a UFO or designspace folder the page read: `ufo_name` when the folder is the UFO.
+    /// Open a UFO, `.lilufo`, or designspace bundle the page read: `ufo_name` when the folder is
+    /// the font package itself.
     /// Returns an empty string, or the error.
     pub fn open_bundle(&mut self, ufo_name: Option<String>, bundle: &[u8]) -> String {
         self.host.open_bundle(ufo_name, bundle)
@@ -1090,7 +1142,7 @@ pub(crate) fn intercept(
         }
         A::OpenFont => (
             "open",
-            "Choose a UFO folder, or a folder with a designspace",
+            "Choose a UFO or lilufo folder, or a folder with a designspace",
         ),
         A::Save => ("save", "Saving…"),
         A::SaveAs => ("save-as", "Saving an editable copy…"),

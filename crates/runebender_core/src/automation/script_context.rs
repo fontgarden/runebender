@@ -14,7 +14,9 @@ use glyphs_reader::glyphdata::GlyphData;
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, props::Script};
 use serde::{Deserialize, Serialize};
 
-use super::context::{ContextFile, Layer, MAX_FILE_BYTES};
+#[cfg(not(target_arch = "wasm32"))]
+use super::context::MAX_FILE_BYTES;
+use super::context::{ContextFile, Layer};
 use crate::font::project::Project;
 
 /// Base URL of the versioned remote script context registry on `runebender.org`.
@@ -181,7 +183,7 @@ pub fn detect_project_scripts(
     let default_layer = source_view.default_layer();
 
     let mut drawn_glyphs: Vec<(&str, Vec<u32>)> = Vec::new();
-    let mut all_glyphs: Vec<(&str, Vec<u32>)> = Vec::new();
+    let mut empty_glyphs: Vec<(&str, Vec<u32>)> = Vec::new();
 
     for name in project.glyph_names() {
         let Some(layer) = project.document_layer(name, &default_layer) else {
@@ -192,17 +194,23 @@ pub fn detect_project_scripts(
         if is_drawn {
             drawn_glyphs.push((name, codepoints));
         } else {
-            all_glyphs.push((name, codepoints));
+            empty_glyphs.push((name, codepoints));
         }
     }
 
-    let target = if drawn_glyphs.is_empty() {
-        &all_glyphs
-    } else {
-        &drawn_glyphs
-    };
+    if drawn_glyphs.is_empty() {
+        return Ok(detect_scripts_from_glyphs(&empty_glyphs));
+    }
 
-    Ok(detect_scripts_from_glyphs(target))
+    let mut detected = detect_scripts_flags(&drawn_glyphs);
+    let empty_detected = detect_scripts_flags(&empty_glyphs);
+    detected.cyrl |= empty_detected.cyrl;
+    detected.grek |= empty_detected.grek;
+    detected.arab |= empty_detected.arab;
+    detected.hebr |= empty_detected.hebr;
+    detected.deva |= empty_detected.deva;
+
+    Ok(detected.into_tags())
 }
 
 #[derive(Default)]
@@ -307,7 +315,7 @@ fn is_latin_extended_codepoint(cp: u32) -> bool {
     )
 }
 
-fn detect_scripts_from_glyphs(glyphs: &[(&str, Vec<u32>)]) -> Vec<&'static str> {
+fn detect_scripts_flags(glyphs: &[(&str, Vec<u32>)]) -> DetectedScripts {
     let scripts = CodePointMapData::<Script>::new();
     let mut detected = DetectedScripts::default();
 
@@ -324,7 +332,11 @@ fn detect_scripts_from_glyphs(glyphs: &[(&str, Vec<u32>)]) -> Vec<&'static str> 
         }
     }
 
-    detected.into_tags()
+    detected
+}
+
+fn detect_scripts_from_glyphs(glyphs: &[(&str, Vec<u32>)]) -> Vec<&'static str> {
+    detect_scripts_flags(glyphs).into_tags()
 }
 
 fn classify_glyph_name(name: &str, detected: &mut DetectedScripts) -> bool {
@@ -717,6 +729,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_slots_for_additional_scripts_are_detected_alongside_drawn_latin() {
+        let mut project = Project::new_font("multi-script.ufo".into());
+        draw_square(&mut project, "H");
+        draw_square(&mut project, "O");
+        project
+            .add_document_glyph("En-cy", 600.0, Some('\u{041D}' as u32))
+            .unwrap();
+        project
+            .add_document_glyph("Alpha-grek", 600.0, Some('\u{0391}' as u32))
+            .unwrap();
+        project
+            .add_document_glyph("beh-ar", 400.0, Some('\u{0628}' as u32))
+            .unwrap();
+        assert_eq!(
+            detect_project_scripts(&project, None).unwrap(),
+            ["latn", "cyrl", "grek", "arab"]
+        );
+    }
+
+    #[test]
     fn detects_suffix_scripts_and_non_latin_ranges() {
         let mut arab = Project::new_font("arab.ufo".into());
         arab.add_document_glyph("behDotless-ar.init", 400.0, None)
@@ -873,6 +905,51 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn builtin_script_markdown_matches_docs_context_v1_byte_for_byte() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root exists");
+        let index_text = std::fs::read_to_string(repo_root.join("docs/context/v1/index.json"))
+            .expect("docs/context/v1/index.json exists");
+        let index: serde_json::Value =
+            serde_json::from_str(&index_text).expect("index.json is valid JSON");
+        let packs = index["packs"].as_array().expect("packs is an array");
+
+        for pack in ScriptPackId::ALL {
+            let tag = pack.tag();
+            let assets_path = repo_root.join(format!("assets/context/scripts/{tag}.context.md"));
+            let docs_path = repo_root.join(format!("docs/context/v1/scripts/{tag}.context.md"));
+            let assets_bytes = std::fs::read(&assets_path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", assets_path.display()));
+            let docs_bytes = std::fs::read(&docs_path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", docs_path.display()));
+
+            assert_eq!(
+                assets_bytes, docs_bytes,
+                "assets/context/scripts/{tag}.context.md drifted from docs/context/v1/scripts/{tag}.context.md"
+            );
+            assert_eq!(
+                pack.builtin_markdown().as_bytes(),
+                docs_bytes.as_slice(),
+                "compiled-in {tag} markdown drifted from docs/context/v1/scripts/{tag}.context.md"
+            );
+
+            let declared_sha = packs
+                .iter()
+                .find(|entry| entry["script"] == tag)
+                .and_then(|entry| entry["markdown"]["sha256"].as_str())
+                .unwrap_or_else(|| panic!("missing index.json entry for {tag}"));
+            let digest = Sha256::digest(&assets_bytes);
+            let actual_sha: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(
+                actual_sha, declared_sha,
+                "assets/context/scripts/{tag}.context.md SHA-256 mismatch against docs/context/v1/index.json"
+            );
         }
     }
 }

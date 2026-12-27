@@ -54,6 +54,8 @@ iy0 = "iy0"
 iy1 = "iy1"
 teh = "teh"
 tehMarbuta = "tehMarbuta"
+# Devanagari letter tha.
+tha = "tha"
 
 [default.extend-words]
 # Font/foundry names and the Arabic letter ba are intentional vocabulary.
@@ -62,6 +64,8 @@ Underware = "Underware"
 ba = "ba"
 # The Arabic letter teh inside longer test names.
 teh = "teh"
+# Devanagari letter tha.
+tha = "tha"
 # Exact quotes of an upstream wgpu pull request title and a Zulip topic.
 multipled = "multipled"
 premultipled = "premultipled"

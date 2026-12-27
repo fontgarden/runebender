@@ -497,7 +497,7 @@ pub fn live_host_tools() -> Vec<agent::Tool> {
                     "px_per_upm":{"type":"number","description":"Specimen scale in pixels per font unit for specimen mode (e.g. 0.1286)."},
                     "restored_image_path":{"type":"string","description":"Optional high-resolution restored master image (e.g. Nano Banana 1024px PNG/JPEG) calibrated to crop_px."},
                     "trace_mode":{"type":"string","enum":["default","organic","smooth-g2","line-only"],"description":"Curve topology mode (defaults to organic in specimen mode)."},
-                    "keep_corner_deg":{"type":"number","default":65.0,"description":"Minimum turn angle in degrees that keeps a sharp corner in organic trace mode."},
+                    "keep_corner_deg":{"type":"number","default":180.0,"description":"Minimum turn angle in degrees that keeps a sharp corner in organic trace mode (defaults to 180.0 for all-smooth curves)."},
                     "recover_valleys":{"type":"boolean","description":"Enable optical valley deconvolution for low-resolution ink-bled notches (defaults to true in specimen mode)."},
                     "margin_px":{"type":"integer","minimum":0},
                     "cell_inset_px":{"type":"integer","minimum":0},

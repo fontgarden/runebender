@@ -136,9 +136,7 @@ impl Workspace {
                 | "graph_trace"
         ) || (call.name == "graph_mutate"
             && graph_mutation_changes_content(call))
-            || (call.name == "specimen_populate"
-                && !self.untitled
-                && self.dropped_specimen.is_none());
+            || (call.name == "specimen_populate" && !self.untitled);
         let refusal = if call.name == "graph_run" && self.live_graph_session().is_none() {
             Some((
                 "graph_not_initialized",
@@ -468,7 +466,11 @@ impl Workspace {
             self.ai_tools.ai.installed_order.extend(edits);
             self.after_font_change(&installed);
             if call.name == "specimen_populate" {
-                self.note = format!("Populated {} specimen glyph(s)", installed.len());
+                self.note = if installed.is_empty() {
+                    "Updated font metrics for specimen".into()
+                } else {
+                    format!("Populated {} specimen glyph(s)", installed.len())
+                };
             }
         }
         self.modified |= self.font.project.is_modified();
@@ -1840,8 +1842,17 @@ mod tests {
             false
         );
 
-        // Saved font without a dropped specimen requires modal approval.
+        // Saved font with a dropped specimen still requires modal approval.
         app.untitled = false;
+        assert!(
+            app.dropped_specimen.is_some(),
+            "specimen should still be attached before testing saved-font gate"
+        );
+        let gated_with_specimen =
+            app.call_remote_live(&refine_purple, RemoteLivePolicy::Interactive);
+        assert_eq!(gated_with_specimen["error_code"], "editor_approval_pending");
+
+        // Saved font without a dropped specimen also requires modal approval.
         app.dropped_specimen = None;
         let gated = app.call_remote_live(&refine_purple, RemoteLivePolicy::Interactive);
         assert_eq!(gated["error_code"], "editor_approval_pending");

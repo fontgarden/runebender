@@ -41,7 +41,9 @@ fn suggested_lilufo_filename(family_name: Option<&str>) -> String {
 }
 
 fn ensure_lilufo_extension(path: std::path::PathBuf) -> std::path::PathBuf {
-    if path.extension().is_some() {
+    if runebender::formats::foreign::ForeignFormat::of(&path)
+        == Some(runebender::formats::foreign::ForeignFormat::Lilufo)
+    {
         return path;
     }
     let mut name = path.into_os_string();
@@ -3641,6 +3643,42 @@ mod tests {
         assert_eq!(
             app.initial_text, "HHAVHH",
             "opening the first queue pair should populate its spacing context"
+        );
+    }
+
+    #[test]
+    fn ensure_lilufo_extension_preserves_versioned_stems_and_existing_lilufo_suffixes() {
+        use std::path::PathBuf;
+
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen v1.0")),
+            PathBuf::from("/tmp/Specimen v1.0.lilufo"),
+            "version dots in stem must still append .lilufo"
+        );
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen")),
+            PathBuf::from("/tmp/Specimen.lilufo"),
+            "extensionless stem must append .lilufo"
+        );
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen.lilufo")),
+            PathBuf::from("/tmp/Specimen.lilufo"),
+            ".lilufo suffix must stay unchanged"
+        );
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen.LILUFO")),
+            PathBuf::from("/tmp/Specimen.LILUFO"),
+            "case-insensitive .lilufo suffix must stay unchanged"
+        );
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen.lilufo.json")),
+            PathBuf::from("/tmp/Specimen.lilufo.json"),
+            ".lilufo.json suffix must stay unchanged"
+        );
+        assert_eq!(
+            ensure_lilufo_extension(PathBuf::from("/tmp/Specimen.lilufo.jsonl")),
+            PathBuf::from("/tmp/Specimen.lilufo.jsonl"),
+            ".lilufo.jsonl suffix must stay unchanged"
         );
     }
 }

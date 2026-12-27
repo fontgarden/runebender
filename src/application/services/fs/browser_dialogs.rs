@@ -23,6 +23,9 @@ pub(crate) fn svg(_: &Path) -> Option<PathBuf> {
 pub(crate) fn save_png(_: &Path, _: &str) -> Option<PathBuf> {
     None
 }
+pub(crate) fn save_lilufo(_: &Path, _: &str) -> Option<PathBuf> {
+    None
+}
 pub(crate) fn confirm_revert() -> bool {
     false
 }
