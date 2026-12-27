@@ -35,5 +35,6 @@ The live tools talk to the unsaved document inside the running editor. Nothing h
 - `runebender-kerning-pass`: kerning for pairs or a line of text, in an experiment fork.
 - `runebender-draft-weight`: draft a heavier or lighter master from an approved source, as proposals.
 - `runebender-draft-glyph`: draft missing glyphs from reference glyphs using Nano Banana image generation and `img2bez` tracing, as proposals.
+- `runebender-specimen-to-font`: turn a dropped or named specimen image into a live purple-marked draft font in the Glyph Grid using Gemini Neon, Nano Banana restoration/extrapolation, valley-aware tracing, and grayscale curve-comb audits.
 
 Each skill is also served by the live MCP host as a prompt of the same name without the `runebender-` prefix.

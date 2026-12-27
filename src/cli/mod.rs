@@ -18,7 +18,7 @@ mod font;
 mod graph;
 mod hook;
 mod icons;
-mod mcp;
+pub(crate) mod mcp;
 mod output;
 mod proof_check;
 mod sidecar;

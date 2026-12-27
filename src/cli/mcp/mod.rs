@@ -3,7 +3,7 @@
 
 //! The stdio MCP host for native and live editor tools.
 
-pub(super) mod install;
+pub(crate) mod install;
 
 use self::install::{self as mcp_install, McpClient};
 use super::agent::dispatch_call;
@@ -47,6 +47,7 @@ impl McpToolset {
                     | "proposal_discard"
                     | "propose_edits"
                     | "trace_image_proposal"
+                    | "specimen_populate"
             )
     }
 }
@@ -209,6 +210,9 @@ fn mcp_serve(
         proofs,
         #[cfg(unix)]
         endpoint: std::sync::Mutex::new(session.map(Path::to_path_buf)),
+        #[cfg(unix)]
+        announced_endpoint: std::sync::Mutex::new(None),
+        client_info: std::sync::Mutex::new(None),
         protocol: std::sync::Mutex::new(McpProtocol::V20251125),
         toolset,
     });
@@ -499,6 +503,9 @@ struct McpSession {
     proofs: Option<ProofDirectory>,
     #[cfg(unix)]
     endpoint: std::sync::Mutex<Option<PathBuf>>,
+    #[cfg(unix)]
+    announced_endpoint: std::sync::Mutex<Option<PathBuf>>,
+    client_info: std::sync::Mutex<Option<(String, Option<String>)>>,
     protocol: std::sync::Mutex<McpProtocol>,
     toolset: McpToolset,
 }
@@ -545,6 +552,33 @@ fn mcp_response(
                 .protocol
                 .lock()
                 .expect("MCP protocol mutex poisoned") = protocol;
+            if let Some(client) = params
+                .get("clientInfo")
+                .and_then(serde_json::Value::as_object)
+                && let Some(name) = client
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+            {
+                let version = client
+                    .get("version")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|version| !version.is_empty())
+                    .map(str::to_owned);
+                *connected
+                    .client_info
+                    .lock()
+                    .expect("MCP client info mutex poisoned") = Some((name.to_owned(), version));
+                #[cfg(unix)]
+                {
+                    *connected
+                        .announced_endpoint
+                        .lock()
+                        .expect("MCP announced endpoint mutex poisoned") = None;
+                }
+            }
             let capabilities = if live_mode {
                 let mut capabilities = json!({ "tools": {}, "prompts": {} });
                 if cfg!(unix) {
@@ -845,7 +879,8 @@ fn live_client_call(
                 *connected
                     .endpoint
                     .lock()
-                    .expect("MCP connection mutex poisoned") = Some(path);
+                    .expect("MCP connection mutex poisoned") = Some(path.clone());
+                announce_client_hello(&path, connected);
             }
             return value;
         }
@@ -855,9 +890,48 @@ fn live_client_call(
             .expect("MCP connection mutex poisoned")
             .clone();
         match selected {
-            Some(path) => dispatch_call(name, None, Some(&path), args, None),
+            Some(path) => {
+                if !matches!(name, "agent_reserve" | "agent_release" | "agent_cancel") {
+                    announce_client_hello(&path, connected);
+                }
+                dispatch_call(name, None, Some(&path), args, None)
+            }
             None => json!({"ok":false, "error":"call editor_sessions, then editor_connect first"}),
         }
+    }
+}
+
+#[cfg(unix)]
+fn announce_client_hello(path: &Path, connected: &McpSession) {
+    if connected
+        .announced_endpoint
+        .lock()
+        .expect("MCP announced endpoint mutex poisoned")
+        .as_deref()
+        == Some(path)
+    {
+        return;
+    }
+    let Some((name, version)) = connected
+        .client_info
+        .lock()
+        .expect("MCP client info mutex poisoned")
+        .clone()
+    else {
+        return;
+    };
+    let reply = dispatch_call(
+        runebender::automation::live::CLIENT_HELLO,
+        None,
+        Some(path),
+        &json!({"client_name": name, "client_version": version}),
+        None,
+    );
+    if reply["ok"] == true {
+        *connected
+            .announced_endpoint
+            .lock()
+            .expect("MCP announced endpoint mutex poisoned") = Some(path.to_path_buf());
     }
 }
 
@@ -866,10 +940,13 @@ fn handle_trace_image_proposal(
     args: &serde_json::Value,
     connected: &std::sync::Arc<McpSession>,
 ) -> serde_json::Value {
+    use base64::Engine as _;
     use runebender::formats::image_trace::{
         ContactSheetTraceOptions, ReferenceVerticalBounds, SheetCellSpec, SingleTraceOptions,
-        StripTraceOptions, TraceProfile, read_draft_image_bytes, trace_calibrated_strip_draft,
-        trace_contact_sheet_drafts, trace_single_glyph_draft,
+        SpecimenCropOptions, StripTraceOptions, TraceModeChoice, TraceProfile, TraceQualityOptions,
+        extract_calibrated_crop_png_masked, read_draft_image_bytes,
+        trace_calibrated_strip_draft_with_quality, trace_contact_sheet_drafts_with_quality,
+        trace_single_glyph_draft_with_quality, trace_specimen_crop_draft,
     };
 
     let run = (|| -> Result<serde_json::Value, String> {
@@ -879,10 +956,11 @@ fn handle_trace_image_proposal(
             .filter(|s| !s.is_empty())
             .ok_or("image_path is required")?;
         let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("strip");
+        let default_profile = if mode == "specimen" { "wild" } else { "clean" };
         let profile_name = args
             .get("profile")
             .and_then(|v| v.as_str())
-            .unwrap_or("clean");
+            .unwrap_or(default_profile);
         let profile = TraceProfile::from_name(profile_name)?;
         let invert = args
             .get("invert")
@@ -894,8 +972,40 @@ fn handle_trace_image_proposal(
             .unwrap_or(true);
         let default_lsb = args.get("lsb").and_then(|v| v.as_f64()).unwrap_or(64.0);
         let default_rsb = args.get("rsb").and_then(|v| v.as_f64()).unwrap_or(64.0);
-        let stage = args.get("stage").and_then(|v| v.as_bool()).unwrap_or(true);
+        let populate = args
+            .get("populate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let stage = !populate && args.get("stage").and_then(|v| v.as_bool()).unwrap_or(true);
         let source = args.get("source").and_then(|v| v.as_u64());
+        let explicit_trace_mode = args
+            .get("trace_mode")
+            .and_then(|v| v.as_str())
+            .map(TraceModeChoice::from_name)
+            .transpose()?;
+        let keep_corner_deg = args
+            .get("keep_corner_deg")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(65.0);
+        let explicit_recover_valleys = args.get("recover_valleys").and_then(|v| v.as_bool());
+
+        let resolve_quality = |is_specimen: bool| -> TraceQualityOptions {
+            let mut q = if is_specimen {
+                TraceQualityOptions::specimen_default()
+            } else {
+                TraceQualityOptions::legacy_for_profile(profile)
+            };
+            if let Some(m) = explicit_trace_mode {
+                q.mode = m;
+                q.allow_off_grid_handles =
+                    matches!(m, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
+            }
+            q.smooth_keep_corner_deg = keep_corner_deg;
+            if let Some(rv) = explicit_recover_valleys {
+                q.recover_valleys = rv;
+            }
+            q
+        };
 
         let with_source = |mut payload: serde_json::Value| {
             if let Some(id) = source {
@@ -941,6 +1051,26 @@ fn handle_trace_image_proposal(
             .or_else(|| font_info["ascender"].as_f64())
             .unwrap_or(700.0);
 
+        let parse_rect4 = |val: &serde_json::Value, label: &str| -> Result<[u32; 4], String> {
+            let arr = val.as_array().filter(|a| a.len() == 4).ok_or_else(|| {
+                format!("{label} must be a 4-integer array [x, y, width, height]")
+            })?;
+            let mut out = [0_u32; 4];
+            for (slot, item) in out.iter_mut().zip(arr) {
+                *slot = item
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| format!("{label} entries must be non-negative u32 integers"))?;
+            }
+            Ok(out)
+        };
+        let mut parsed_siblings = Vec::new();
+        if let Some(sibs) = args.get("sibling_boxes_px").and_then(|v| v.as_array()) {
+            for s in sibs {
+                parsed_siblings.push(parse_rect4(s, "sibling_boxes_px")?);
+            }
+        }
+
         let image_bytes = read_draft_image_bytes(Path::new(image_path))?;
 
         let drafts = match mode {
@@ -958,7 +1088,7 @@ fn handle_trace_image_proposal(
                     .get("band_top")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(cap_height);
-                vec![trace_single_glyph_draft(
+                vec![trace_single_glyph_draft_with_quality(
                     &image_bytes,
                     glyph,
                     &SingleTraceOptions {
@@ -970,6 +1100,7 @@ fn handle_trace_image_proposal(
                         lsb: default_lsb,
                         rsb: default_rsb,
                     },
+                    resolve_quality(false),
                 )?]
             }
             "strip" => {
@@ -990,7 +1121,7 @@ fn handle_trace_image_proposal(
                     .ok_or("right_reference is required for strip mode")?;
                 let left_reference = read_ref_bounds(left_name)?;
                 let right_reference = read_ref_bounds(right_name)?;
-                vec![trace_calibrated_strip_draft(
+                vec![trace_calibrated_strip_draft_with_quality(
                     &image_bytes,
                     glyph,
                     &StripTraceOptions {
@@ -1002,6 +1133,7 @@ fn handle_trace_image_proposal(
                         left_reference,
                         right_reference,
                     },
+                    resolve_quality(false),
                 )?]
             }
             "sheet" => {
@@ -1070,7 +1202,7 @@ fn handle_trace_image_proposal(
                     None
                 };
                 let defaults = ContactSheetTraceOptions::default();
-                trace_contact_sheet_drafts(
+                trace_contact_sheet_drafts_with_quality(
                     &image_bytes,
                     &cells,
                     &ContactSheetTraceOptions {
@@ -1098,11 +1230,54 @@ fn handle_trace_image_proposal(
                         cap_height,
                         reference_cell,
                     },
+                    resolve_quality(false),
                 )?
+            }
+            "specimen" => {
+                let glyph = args
+                    .get("glyph")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("glyph is required for specimen mode")?;
+                let crop_val = args
+                    .get("crop_px")
+                    .ok_or("crop_px [x, y, w, h] is required for specimen mode")?;
+                let crop_px = parse_rect4(crop_val, "crop_px")?;
+                let baseline_y_px = args
+                    .get("baseline_y_px")
+                    .and_then(|v| v.as_f64())
+                    .ok_or("baseline_y_px is required for specimen mode")?;
+                let px_per_upm = args
+                    .get("px_per_upm")
+                    .and_then(|v| v.as_f64())
+                    .ok_or("px_per_upm is required for specimen mode")?;
+                let restored_image_bytes = args
+                    .get("restored_image_path")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|p| read_draft_image_bytes(Path::new(p)))
+                    .transpose()?;
+                vec![trace_specimen_crop_draft(
+                    &image_bytes,
+                    glyph,
+                    &SpecimenCropOptions {
+                        profile,
+                        invert,
+                        filter_colored_guides,
+                        crop_px,
+                        sibling_boxes_px: parsed_siblings.clone(),
+                        pixel_baseline_y_in_sheet: baseline_y_px,
+                        px_per_upm,
+                        lsb: default_lsb,
+                        rsb: default_rsb,
+                        quality: resolve_quality(true),
+                        restored_image_bytes,
+                    },
+                )?]
             }
             other => {
                 return Err(format!(
-                    "unknown mode '{other}'; expected single, strip, or sheet"
+                    "unknown mode '{other}'; expected single, strip, sheet, or specimen"
                 ));
             }
         };
@@ -1132,10 +1307,64 @@ fn handle_trace_image_proposal(
             });
 
         let mut staged = false;
+        let mut populated = false;
         let mut missing_in_foreground = Vec::new();
         let mut proposal_response = serde_json::Value::Null;
 
-        if stage {
+        if populate {
+            let auth = args
+                .get("authorization")
+                .and_then(|v| v.as_str())
+                .filter(|s| *s == "user-approved")
+                .ok_or("authorization: \"user-approved\" is required when populate=true")?;
+            let explicit_codepoint = args.get("codepoint").and_then(|v| v.as_u64());
+            let mut pop_glyphs = Vec::with_capacity(drafts.len());
+            for draft in &drafts {
+                let crop_png = extract_calibrated_crop_png_masked(
+                    &image_bytes,
+                    draft.cell_bounds_px,
+                    &parsed_siblings,
+                    filter_colored_guides,
+                    invert,
+                )?;
+                let crop_b64 = base64::engine::general_purpose::STANDARD.encode(crop_png);
+                let coeffs = draft.layer_image_transform().as_coeffs();
+                let mut item = json!({
+                    "glyph": draft.glyph,
+                    "width": draft.width,
+                    "contours": draft.contours,
+                    "crop_png_base64": crop_b64,
+                    "image_transform": coeffs,
+                    "note": reason,
+                });
+                if drafts.len() == 1 {
+                    if let Some(cp) = explicit_codepoint {
+                        item["codepoint"] = json!(cp);
+                    } else if draft.glyph.chars().count() == 1
+                        && let Some(ch) = draft.glyph.chars().next()
+                    {
+                        item["codepoint"] = json!(u32::from(ch));
+                    }
+                }
+                pop_glyphs.push(item);
+            }
+            let payload = with_source(json!({
+                "authorization": auth,
+                "overwrite_drafts": true,
+                "glyphs": pop_glyphs,
+            }));
+            proposal_response = live_client_call("specimen_populate", &payload, connected);
+            if proposal_response["ok"] != true {
+                return Err(format!(
+                    "specimen_populate failed: {}",
+                    proposal_response["error"]
+                        .as_str()
+                        .unwrap_or("unknown error")
+                ));
+            }
+            populated = true;
+            staged = true;
+        } else if stage {
             let mut edits = Vec::new();
             for draft in &drafts {
                 let read = live_client_call(
@@ -1187,7 +1416,8 @@ fn handle_trace_image_proposal(
                     "width": draft.width,
                     "calibration": draft.calibration,
                     "cell_bounds_px": draft.cell_bounds_px,
-                    "outline": if staged && !missing_in_foreground.contains(&draft.glyph) {
+                    "curve_audit": draft.curve_audit,
+                    "outline": if (staged || populated) && !missing_in_foreground.contains(&draft.glyph) {
                         serde_json::Value::Null
                     } else {
                         serde_json::to_value(&draft.contours).unwrap_or(serde_json::Value::Null)
@@ -1202,6 +1432,7 @@ fn handle_trace_image_proposal(
             "profile": profile.name().to_ascii_lowercase(),
             "task": task,
             "staged": staged,
+            "populated": populated,
             "missing_in_foreground": missing_in_foreground,
             "glyphs": glyph_rows,
             "proposal": proposal_response,
@@ -1271,6 +1502,38 @@ mod schema_tests {
         assert!(McpToolset::Core.allows("propose_edits"));
         assert!(!McpToolset::Core.allows("graph_run"));
         assert!(McpToolset::Full.allows("graph_run"));
+    }
+
+    #[test]
+    fn initialize_captures_client_info_for_live_handshake() {
+        let session = std::sync::Arc::new(McpSession {
+            #[cfg(unix)]
+            proofs: None,
+            #[cfg(unix)]
+            endpoint: std::sync::Mutex::new(None),
+            #[cfg(unix)]
+            announced_endpoint: std::sync::Mutex::new(None),
+            client_info: std::sync::Mutex::new(None),
+            protocol: std::sync::Mutex::new(McpProtocol::V20251125),
+            toolset: McpToolset::Full,
+        });
+        let response = mcp_response(
+            json!(1),
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "clientInfo": {"name": "antigravity-client", "version": "0.9.1"}
+            }),
+            None,
+            true,
+            None,
+            &session,
+        );
+        assert!(response.get("result").is_some(), "{response}");
+        assert_eq!(
+            *session.client_info.lock().unwrap(),
+            Some(("antigravity-client".to_owned(), Some("0.9.1".to_owned())))
+        );
     }
 }
 

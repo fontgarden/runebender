@@ -99,7 +99,7 @@ Microphone button in Chat (requires building with `--features voice`). Source: `
 
 See [Curve quality and stroke width](guides/AGENT-CURVES.md) for a worked handle edit, the differences between canvas and proof overlays, and repeatable checks.
 
-Set `annotate` on a live `proof` or `specimen` to request `points`, `anchors`, `metrics`, `collisions`, `stroke_width`, `ink_thickness`, `curvature` or `continuity`.
+Set `annotate` on a live `proof` or `specimen` to request `points`, `anchors`, `metrics`, `collisions`, `stroke_width`, `ink_thickness`, `curvature`, `continuity` or `underlay`.
 Choose one width overlay per proof.
 The older `thickness` name selects `stroke_width`.
 
@@ -389,13 +389,13 @@ Use `--fontspector` to include the standalone Fontspector JSON report. [Google F
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 56 tools.
+The live server publishes 57 tools.
 
 | Group | Tools |
 | --- | --- |
 | Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_commands`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
 | Read and analysis | `gf_config_inspect`, `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
-| Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph`, `trace_image_proposal` |
+| Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph`, `trace_image_proposal`, `specimen_populate` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
 | Guarded apply | `agent_apply`, `agent_receipt`, `agent_cancel`, `agent_history` |
 | Compiled proofs | `proof_start`, `proof_status`, `proof_cancel`, `proof_release` |
@@ -500,8 +500,8 @@ The default `--toolset full` includes graph and advanced editing tools.
 ### 3.4 Prompts
 
 <!-- check: prompts -->
-The live server serves 9 prompts: `runebender`, `review-glyph`, `triage-font`,
-`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`, `draft-glyph`.
+The live server serves 10 prompts: `runebender`, `review-glyph`, `triage-font`,
+`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`, `draft-glyph`, `specimen-to-font`.
 <!-- end -->
 
 The spacing prompt uses whole-glyph translation and an advance adjustment so components and anchors follow a left-sidebearing edit.

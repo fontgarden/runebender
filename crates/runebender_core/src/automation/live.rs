@@ -26,6 +26,37 @@ pub const INSTRUCTIONS: &str = "Live unsaved editor documents. Use editor_sessio
 /// Internal socket operation used by the MCP resource reader.
 pub const RESOURCE_READ: &str = "editor_resource";
 
+/// Internal socket operation used by the MCP host to announce the connected AI client.
+pub const CLIENT_HELLO: &str = "editor_client_hello";
+
+/// Normalize a raw MCP `clientInfo.name` into a concise human-readable label.
+pub fn normalize_client_display_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "External AI (MCP)".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("antigravity") || lower.contains("agy") {
+        "Google Antigravity".to_owned()
+    } else if lower.contains("gemini") {
+        "Gemini CLI".to_owned()
+    } else if lower == "claude-code" {
+        "Claude Code".to_owned()
+    } else if lower.contains("claude") {
+        "Claude".to_owned()
+    } else if lower.contains("cursor") {
+        "Cursor".to_owned()
+    } else if lower.contains("codex") {
+        "Codex".to_owned()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
 /// An available read-only snapshot from the connected editor.
 #[derive(Clone, Copy, Debug)]
 pub enum LiveResource {
@@ -269,6 +300,70 @@ pub fn tools() -> Vec<agent::Tool> {
             "keep_structure":{"type":"boolean"}
         }, "required":["task","keep_structure"],"additionalProperties":false}),
     });
+    let specimen_point_schema = json!({
+        "type": "object",
+        "properties": {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "type": {"type": "string", "enum": ["move", "line", "offcurve", "curve", "qcurve"]},
+            "smooth": {"type": "boolean"}
+        },
+        "required": ["x", "y", "type"],
+        "additionalProperties": false
+    });
+    let specimen_contour_schema = json!({
+        "type": "object",
+        "properties": {
+            "points": {"type": "array", "items": specimen_point_schema}
+        },
+        "required": ["points"],
+        "additionalProperties": false
+    });
+    let specimen_glyph_schema = json!({
+        "type": "object",
+        "properties": {
+            "glyph": {"type": "string", "minLength": 1},
+            "codepoint": {"type": "integer", "minimum": 0, "maximum": 1114111},
+            "width": {"type": "number", "minimum": 0, "maximum": 100000},
+            "contours": {"type": "array", "items": specimen_contour_schema},
+            "crop_png_base64": {"type": "string"},
+            "image_transform": {
+                "type": "array",
+                "minItems": 6,
+                "maxItems": 6,
+                "items": {"type": "number"}
+            },
+            "note": {"type": "string", "maxLength": 1000}
+        },
+        "required": ["glyph", "width", "contours"],
+        "additionalProperties": false
+    });
+    result.push(agent::Tool {
+        name: "specimen_populate".into(),
+        description: "Stream 1 to 32 traced or refined specimen glyphs (with optional family metrics and calibrated background crop PNGs) directly into empty or purple-draft slots of the live editor, with one undo step per glyph and purple draft marks. Strictly refuses to overwrite green or yellow designer-graded glyphs or non-purple drawn glyphs. Never saves the font.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "source": {"type": "integer", "minimum": 0},
+                "family_name": {"type": "string"},
+                "style_name": {"type": "string"},
+                "units_per_em": {"type": "number", "minimum": 16, "maximum": 16384},
+                "ascender": {"type": "number"},
+                "descender": {"type": "number"},
+                "cap_height": {"type": "number"},
+                "x_height": {"type": "number"},
+                "overwrite_drafts": {"type": "boolean", "default": true},
+                "glyphs": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "items": specimen_glyph_schema
+                }
+            },
+            "required": ["glyphs"],
+            "additionalProperties": false
+        }),
+    });
     for (name, description, properties, required) in [
         (
             "experiment_fork",
@@ -346,7 +441,7 @@ pub fn tools() -> Vec<agent::Tool> {
         }
         if matches!(
             tool.name.as_str(),
-            "proposal_install" | "experiment_apply" | "experiment_undo_apply"
+            "proposal_install" | "experiment_apply" | "experiment_undo_apply" | "specimen_populate"
         ) {
             tool.parameters["properties"]["authorization"] = json!({
                 "type":"string",
@@ -373,7 +468,10 @@ pub fn tools() -> Vec<agent::Tool> {
                 | "experiment_undo_apply"
         ) {
             tool.parameters["properties"]["source"] = json!({"type":"integer","minimum":0});
-            if !matches!(tool.name.as_str(), "experiment_fork" | "spacing_scan") {
+            if !matches!(
+                tool.name.as_str(),
+                "experiment_fork" | "spacing_scan" | "specimen_populate"
+            ) {
                 tool.parameters["properties"]["branch"] = json!({"type":"string","description":"Named experiment; omit to address the root."});
             }
         }
@@ -547,7 +645,7 @@ fn font_units(value: f64) -> Value {
 pub fn call(project: &mut Project, name: &str, args: &Value) -> Value {
     let mut result = match handle(project, name, args) {
         Ok(value) => {
-            if name == "proposal_install"
+            if matches!(name, "proposal_install" | "specimen_populate")
                 && value["root_changed"] == true
                 && let Some(names) = value["installed"]["installed"].as_array()
             {
@@ -670,7 +768,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     }
     if matches!(
         name,
-        "proposal_install" | "experiment_apply" | "experiment_undo_apply"
+        "proposal_install" | "experiment_apply" | "experiment_undo_apply" | "specimen_populate"
     ) && !object
         .get("authorization")
         .and_then(|value| EditAuthorization::deserialize(value).ok())
@@ -1293,6 +1391,14 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             };
             json!({"ok":true,"installed":installed})
         }
+        "specimen_populate" => {
+            if branch.is_some() {
+                return Err(
+                    "specimen_populate populates a root source, not an experiment branch".into(),
+                );
+            }
+            handle_specimen_populate(project, source, args)?
+        }
         "proposal_list" => {
             let proposals = match branch {
                 Some(branch) => project
@@ -1322,7 +1428,8 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         _ => return Err(format!("unsupported live tool: {name}")),
     };
     result["branch"] = json!(branch);
-    result["root_changed"] = json!(branch.is_none() && name == "proposal_install");
+    result["root_changed"] =
+        json!(branch.is_none() && matches!(name, "proposal_install" | "specimen_populate"));
     result["live"] = json!(true);
     result["source_id"] = json!(source.0);
     result["source"] = json!(source_path);
@@ -1356,6 +1463,324 @@ fn mark_label_for_layer(layer: LayerView<'_>, theme: &crate::ui::theme::Theme) -
             .map(crate::font::model::glyph_metadata::MarkColor::rgb),
         theme,
     )
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn specimen_crop_filename(glyph: &str) -> std::path::PathBuf {
+    use sha2::{Digest as _, Sha256};
+
+    let sanitized: String = glyph
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let stem = if sanitized.is_empty() {
+        "glyph"
+    } else {
+        sanitized.as_str()
+    };
+    let digest = format!("{:x}", Sha256::digest(glyph.as_bytes()));
+    std::path::PathBuf::from(format!("specimen-{stem}-{}.png", &digest[..8]))
+}
+
+fn handle_specimen_populate(
+    project: &mut Project,
+    source: SourceId,
+    args: &Value,
+) -> Result<Value, String> {
+    use base64::Engine as _;
+
+    const MAX_CROP_BYTES: usize = 8 * 1024 * 1024;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        #[serde(default)]
+        #[allow(dead_code, reason = "validated at the top-level live handler")]
+        source: Option<usize>,
+        #[allow(dead_code, reason = "validated at the top-level live handler")]
+        authorization: EditAuthorization,
+        family_name: Option<String>,
+        style_name: Option<String>,
+        units_per_em: Option<f64>,
+        ascender: Option<f64>,
+        descender: Option<f64>,
+        cap_height: Option<f64>,
+        x_height: Option<f64>,
+        #[serde(default = "default_true")]
+        overwrite_drafts: bool,
+        glyphs: Vec<GlyphEntry>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct GlyphEntry {
+        glyph: String,
+        codepoint: Option<u32>,
+        width: f64,
+        contours: Vec<crate::outline::drawing::DrawingContour>,
+        crop_png_base64: Option<String>,
+        image_transform: Option<[f64; 6]>,
+        note: Option<String>,
+    }
+
+    struct PreparedGlyph {
+        glyph: String,
+        codepoint: Option<u32>,
+        width: f64,
+        contours: crate::font::ImportedContours,
+        crop: Option<(std::path::PathBuf, Vec<u8>, crate::font::LayerImage)>,
+        note: Option<String>,
+    }
+
+    let request: Request =
+        serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
+    if !(1..=32).contains(&request.glyphs.len()) {
+        return Err("specimen_populate accepts 1 to 32 glyphs per call".into());
+    }
+    if let Some(upm) = request.units_per_em
+        && (!upm.is_finite() || !(16.0..=16384.0).contains(&upm))
+    {
+        return Err("units_per_em must be finite and between 16 and 16384".into());
+    }
+    for (label, value) in [
+        ("ascender", request.ascender),
+        ("descender", request.descender),
+        ("cap_height", request.cap_height),
+        ("x_height", request.x_height),
+    ] {
+        if let Some(number) = value
+            && (!number.is_finite() || number.abs() > 100_000.0)
+        {
+            return Err(format!("{label} must be finite and within ±100000"));
+        }
+    }
+
+    let theme = crate::ui::theme::load_theme("dark").ok_or("missing built-in theme")?;
+    let purple = crate::ui::theme::ufo_rgba_for_label("purple")
+        .and_then(|rgba| crate::font::model::glyph_metadata::MarkColor::parse(&rgba))
+        .ok_or("the purple mark color is not defined")?;
+    let default_layer = project
+        .document_source(source)
+        .ok_or("unknown source")?
+        .default_layer();
+
+    let mut seen = std::collections::HashSet::with_capacity(request.glyphs.len());
+    let mut prepared = Vec::with_capacity(request.glyphs.len());
+    for entry in request.glyphs {
+        let trimmed = entry.glyph.trim();
+        if trimmed.is_empty() || trimmed != entry.glyph {
+            return Err("glyph name must be non-empty without surrounding whitespace".into());
+        }
+        if !seen.insert(entry.glyph.clone()) {
+            return Err(format!("duplicate glyph in batch: {}", entry.glyph));
+        }
+        if !entry.width.is_finite() || !(0.0..=100_000.0).contains(&entry.width) {
+            return Err(format!(
+                "{}: width must be finite in 0..=100000",
+                entry.glyph
+            ));
+        }
+        if let Some(codepoint) = entry.codepoint
+            && char::from_u32(codepoint).is_none()
+        {
+            return Err(format!(
+                "{}: codepoint must be a valid Unicode scalar value",
+                entry.glyph
+            ));
+        }
+        if let Some(note) = &entry.note
+            && note.chars().count() > 1000
+        {
+            return Err(format!("{}: note exceeds 1000 characters", entry.glyph));
+        }
+        if entry.crop_png_base64.is_some() != entry.image_transform.is_some() {
+            return Err(format!(
+                "{}: crop_png_base64 and image_transform must be supplied together",
+                entry.glyph
+            ));
+        }
+
+        if let Some(layer) = project.document_layer(&entry.glyph, &default_layer) {
+            let mark = mark_label_for_layer(layer, &theme);
+            if let Some(label) = mark.as_deref()
+                && matches!(label, "green" | "yellow")
+            {
+                return Err(format!(
+                    "{} is marked {label}, a designer-graded glyph that specimen_populate refuses to overwrite",
+                    entry.glyph
+                ));
+            }
+            let has_drawing =
+                layer.contours().next().is_some() || layer.components().next().is_some();
+            if has_drawing && (!request.overwrite_drafts || mark.as_deref() != Some("purple")) {
+                return Err(format!(
+                    "{} already has outlines and is not a replaceable purple draft",
+                    entry.glyph
+                ));
+            }
+        }
+
+        let contours = crate::formats::ufo::decode_drawing_contours(&entry.contours)
+            .map_err(|error| format!("{}: {error}", entry.glyph))?;
+        let crop = match (entry.crop_png_base64, entry.image_transform) {
+            (Some(encoded), Some(transform)) => {
+                if encoded.len() > (MAX_CROP_BYTES / 3 + 2) * 4 {
+                    return Err(format!("{}: crop PNG exceeds 8 MiB", entry.glyph));
+                }
+                let png_bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|error| {
+                        format!("{}: invalid crop_png_base64: {error}", entry.glyph)
+                    })?;
+                if png_bytes.len() > MAX_CROP_BYTES {
+                    return Err(format!("{}: crop PNG exceeds 8 MiB", entry.glyph));
+                }
+                if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    return Err(format!("{}: crop image must be a valid PNG", entry.glyph));
+                }
+                if !transform.iter().all(|value| value.is_finite()) {
+                    return Err(format!(
+                        "{}: image_transform values must be finite",
+                        entry.glyph
+                    ));
+                }
+                let file_name = specimen_crop_filename(&entry.glyph);
+                let layer_image = crate::font::LayerImage::new(
+                    file_name.clone(),
+                    None,
+                    kurbo::Affine::new(transform),
+                )
+                .map_err(|error| format!("{}: invalid image_transform: {error}", entry.glyph))?;
+                Some((file_name, png_bytes, layer_image))
+            }
+            _ => None,
+        };
+        prepared.push(PreparedGlyph {
+            glyph: entry.glyph,
+            codepoint: entry.codepoint,
+            width: entry.width,
+            contours,
+            crop,
+            note: entry.note,
+        });
+    }
+
+    let mut font_info_changed = false;
+    if request.family_name.is_some()
+        || request.style_name.is_some()
+        || request.units_per_em.is_some()
+        || request.ascender.is_some()
+        || request.descender.is_some()
+        || request.cap_height.is_some()
+        || request.x_height.is_some()
+    {
+        let outcome = project
+            .edit_document_source_metadata(source, |draft| {
+                let mut info = draft.font_info().clone();
+                if let Some(family) = request.family_name.as_deref().map(str::trim)
+                    && !family.is_empty()
+                {
+                    info.names.family_name = Some(family.to_owned());
+                }
+                if let Some(style) = request.style_name.as_deref().map(str::trim)
+                    && !style.is_empty()
+                {
+                    info.names.style_name = Some(style.to_owned());
+                }
+                if let Some(upm) = request.units_per_em {
+                    info.metrics.units_per_em = Some(upm);
+                }
+                if let Some(ascender) = request.ascender {
+                    info.metrics.ascender = Some(ascender);
+                }
+                if let Some(descender) = request.descender {
+                    info.metrics.descender = Some(descender);
+                }
+                if let Some(cap_height) = request.cap_height {
+                    info.metrics.cap_height = Some(cap_height);
+                }
+                if let Some(x_height) = request.x_height {
+                    info.metrics.x_height = Some(x_height);
+                }
+                draft.set_font_info(info);
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+        font_info_changed = matches!(
+            outcome,
+            crate::font::project::DocumentEditOutcome::Changed { .. }
+        );
+    }
+
+    let mut populated = Vec::with_capacity(prepared.len());
+    let mut created = Vec::new();
+    for item in prepared {
+        if project.document_glyph(&item.glyph).is_none() {
+            project
+                .add_document_glyph(&item.glyph, item.width, item.codepoint)
+                .map_err(|error| format!("{}: {error}", item.glyph))?;
+            created.push(item.glyph.clone());
+        }
+        let layer_image = if let Some((file_name, png_bytes, image)) = item.crop {
+            project
+                .install_document_source_image(source, file_name, png_bytes)
+                .map_err(|error| format!("{}: {error}", item.glyph))?;
+            Some(image)
+        } else {
+            None
+        };
+        let address = crate::font::variable::GlyphLayerAddress {
+            glyph: item.glyph.clone(),
+            layer: default_layer.clone(),
+        };
+        let mut transaction = project
+            .begin_document_layer_transaction(&address)
+            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        let draft = transaction.draft_mut();
+        draft
+            .replace_imported_contours(item.contours)
+            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        draft
+            .set_width(item.width)
+            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        if let Some(codepoint) = item.codepoint
+            && draft.view().codepoints().next().is_none()
+            && let Some(character) = char::from_u32(codepoint)
+        {
+            draft.set_codepoints([character]);
+        }
+        if let Some(image) = layer_image {
+            draft.set_image(Some(image));
+        }
+        if let Some(note) = item.note {
+            draft.set_note(Some(note));
+        }
+        draft
+            .set_mark(Some("purple"), Some(purple))
+            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        project
+            .commit_document_layer_transaction(transaction)
+            .map_err(|error| format!("{}: {error}", item.glyph))?;
+        populated.push(item.glyph);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "installed": { "installed": populated },
+        "populated": populated,
+        "created": created,
+        "font_info_changed": font_info_changed,
+    }))
 }
 
 #[cfg(test)]
@@ -1828,5 +2253,26 @@ mod tests {
         let result = call(&mut project, "editor_open_glyph", &json!({"glyph":"A"}));
         assert_eq!(result["error_code"], "unsupported_context");
         assert_eq!(result["saved"], false);
+    }
+
+    #[test]
+    fn client_display_name_normalizes_known_and_custom_mcp_clients() {
+        assert_eq!(
+            normalize_client_display_name("antigravity-client"),
+            "Google Antigravity"
+        );
+        assert_eq!(normalize_client_display_name("AGY"), "Google Antigravity");
+        assert_eq!(normalize_client_display_name("gemini-cli"), "Gemini CLI");
+        assert_eq!(normalize_client_display_name("claude-code"), "Claude Code");
+        assert_eq!(normalize_client_display_name("claude-ai"), "Claude");
+        assert_eq!(normalize_client_display_name("Cursor"), "Cursor");
+        assert_eq!(normalize_client_display_name("codex-cli"), "Codex");
+        assert_eq!(
+            normalize_client_display_name("  My\nCustom\tClient  "),
+            "MyCustomClient"
+        );
+        let long = "a".repeat(60);
+        assert_eq!(normalize_client_display_name(&long).chars().count(), 40);
+        assert_eq!(normalize_client_display_name("   "), "External AI (MCP)");
     }
 }

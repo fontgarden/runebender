@@ -220,7 +220,9 @@ fn effects_for(name: &str, surface: ToolSurface) -> Option<ToolEffects> {
             }
             "graph_run" | "graph_trace" => ToolEffects::session().local_code().idempotent(),
             "experiment_kern" => ToolEffects::session().destructive(),
-            "propose_edits" | "flag_glyph" | "trace_image_proposal" => ToolEffects::document(),
+            "propose_edits" | "flag_glyph" | "trace_image_proposal" | "specimen_populate" => {
+                ToolEffects::document()
+            }
             "proposal_discard" => ToolEffects::document().destructive(),
             "proposal_install"
             | "experiment_apply"
@@ -474,20 +476,29 @@ pub fn live_host_tools() -> Vec<agent::Tool> {
         },
         agent::Tool {
             name: "trace_image_proposal".into(),
-            description: "Trace a local PNG/raster image (such as a Nano Banana generated strip, single glyph, or batch contact sheet) in-process with img2bez, calibrate it to the open master's font metrics, and stage the traced outline(s) as purple draft proposal(s). Never saves the font. Mode 'strip' calibrates [left_ref] [target] [right_ref] automatically from the flanking reference glyphs; mode 'sheet' batch-traces multiple grid cells; mode 'single' fits an isolated glyph into a vertical band.".into(),
+            description: "Trace a local PNG/raster image (such as a specimen crop, Nano Banana generated strip, single glyph, or batch contact sheet) in-process with img2bez, calibrate it to the open master's font metrics, return per-glyph curve_audit diagnostics, and either stage purple draft proposals or stream directly into empty/purple Glyph Grid slots when populate=true. Never saves the font. Mode 'specimen' crops and traces a calibrated specimen box (with optional sibling_boxes_px masking, valley deconvolution, and restored_image_path); mode 'strip' calibrates [left_ref] [target] [right_ref] automatically from flanking reference glyphs; mode 'sheet' batch-traces multiple grid cells; mode 'single' fits an isolated glyph into a vertical band.".into(),
             parameters: json!({
                 "type":"object",
                 "properties":{
                     "image_path":{"type":"string","description":"Absolute or workspace-relative path to the local raster image (PNG/JPEG/WebP, up to 16 MiB)."},
-                    "mode":{"type":"string","enum":["single","strip","sheet"],"default":"strip"},
+                    "mode":{"type":"string","enum":["single","strip","sheet","specimen"],"default":"strip"},
                     "source":{"type":"integer","minimum":0,"description":"Stable source ID from project_info."},
-                    "glyph":{"type":"string","description":"Target glyph name (required for single and strip modes)."},
+                    "glyph":{"type":"string","description":"Target glyph name (required for single, strip, and specimen modes)."},
+                    "codepoint":{"type":"integer","minimum":0,"maximum":1114111,"description":"Optional Unicode scalar when populate=true creates a missing glyph slot."},
                     "left_reference":{"type":"string","description":"Left flanking reference glyph name in strip mode (e.g. 'H' or 'n')."},
                     "right_reference":{"type":"string","description":"Right flanking reference glyph name in strip mode (e.g. 'O' or 'o')."},
                     "rows":{"type":"integer","minimum":1,"description":"Grid row count in sheet mode."},
                     "cols":{"type":"integer","minimum":1,"description":"Grid column count in sheet mode."},
                     "cells":{"type":"array","description":"Target cells to trace in sheet mode.","items":{"type":"object","properties":{"row":{"type":"integer","minimum":0},"col":{"type":"integer","minimum":0},"glyph":{"type":"string"},"lsb":{"type":"number"},"rsb":{"type":"number"}},"required":["row","col","glyph"]}},
                     "reference_cell":{"type":"object","description":"Optional reference glyph cell inside the sheet for exact calibration.","properties":{"row":{"type":"integer","minimum":0},"col":{"type":"integer","minimum":0},"glyph":{"type":"string"}},"required":["row","col","glyph"]},
+                    "crop_px":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0},"description":"Specimen crop rectangle [x, y, width, height] in sheet pixels for specimen mode."},
+                    "sibling_boxes_px":{"type":"array","items":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0}},"description":"Neighbor glyph rectangles [x, y, width, height] whose leaked ink is masked out in specimen mode."},
+                    "baseline_y_px":{"type":"number","description":"Baseline y coordinate in sheet pixels for specimen mode."},
+                    "px_per_upm":{"type":"number","description":"Specimen scale in pixels per font unit for specimen mode (e.g. 0.1286)."},
+                    "restored_image_path":{"type":"string","description":"Optional high-resolution restored master image (e.g. Nano Banana 1024px PNG/JPEG) calibrated to crop_px."},
+                    "trace_mode":{"type":"string","enum":["default","organic","smooth-g2","line-only"],"description":"Curve topology mode (defaults to organic in specimen mode)."},
+                    "keep_corner_deg":{"type":"number","default":65.0,"description":"Minimum turn angle in degrees that keeps a sharp corner in organic trace mode."},
+                    "recover_valleys":{"type":"boolean","description":"Enable optical valley deconvolution for low-resolution ink-bled notches (defaults to true in specimen mode)."},
                     "margin_px":{"type":"integer","minimum":0},
                     "cell_inset_px":{"type":"integer","minimum":0},
                     "baseline_ratio":{"type":"number"},
@@ -500,8 +511,10 @@ pub fn live_host_tools() -> Vec<agent::Tool> {
                     "invert":{"type":"boolean","default":false},
                     "filter_colored_guides":{"type":"boolean","default":true,"description":"Strip colored non-ink guide lines (e.g. cyan baselines/grid) before tracing."},
                     "task":{"type":"string","description":"Unique proposal task name (defaults to 'trace_<glyph>' or 'trace_sheet')."},
-                    "reason":{"type":"string","description":"Design intent recorded on the proposal."},
-                    "stage":{"type":"boolean","default":true,"description":"Stage traced glyphs via propose_edits when true; return contours only when false."}
+                    "reason":{"type":"string","description":"Design intent recorded on the proposal or glyph note."},
+                    "stage":{"type":"boolean","default":true,"description":"Stage traced glyphs via propose_edits when true (ignored when populate=true)."},
+                    "populate":{"type":"boolean","default":false,"description":"Stream traced glyph(s) and calibrated grayscale LayerImage crop directly into empty/purple live Glyph Grid slots via specimen_populate."},
+                    "authorization":{"type":"string","enum":["user-approved"],"description":"Required when populate=true to confirm user-authorized foreground draft population."}
                 },
                 "required":["image_path"],
                 "additionalProperties":false

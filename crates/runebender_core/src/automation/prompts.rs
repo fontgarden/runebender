@@ -95,6 +95,18 @@ const PROMPTS: &[Prompt] = &[
         ],
         file: include_str!("../../../../skills/runebender-draft-glyph/SKILL.md"),
     },
+    Prompt {
+        name: "specimen-to-font",
+        arguments: &[
+            (
+                "specimen",
+                "Specimen image path, or omit to use dropped_specimen from editor_context",
+                false,
+            ),
+            ("family", "Optional target family name", false),
+        ],
+        file: include_str!("../../../../skills/runebender-specimen-to-font/SKILL.md"),
+    },
 ];
 
 /// Every workflow, in the order clients list them.

@@ -106,6 +106,165 @@ pub(crate) struct InstallReport {
     pub(crate) written: bool,
 }
 
+/// Detected MCP client configuration state for this Runebender binary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InstalledAiClients {
+    /// Friendly names of local AI clients that currently have a `runebender` MCP entry.
+    pub(crate) configured_clients: Vec<&'static str>,
+    /// True when both the Antigravity plugin and Antigravity Desktop MCP configs point to this binary.
+    pub(crate) antigravity_plugin_current: bool,
+    /// True when any existing `runebender` MCP entry points to a different binary path.
+    pub(crate) has_stale_binary_path: bool,
+}
+
+fn command_matches_exe(configured: &str, current_exe: &Path) -> bool {
+    let configured_path = Path::new(configured);
+    if configured_path == current_exe {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(configured_path),
+        std::fs::canonicalize(current_exe),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn json_runebender_command(path: &Path) -> Option<String> {
+    let (bytes, _) = guarded_file::read_regular(path, 8 << 20).ok()?;
+    let root: Value = serde_json::from_slice(&bytes).ok()?;
+    root.get("mcpServers")?
+        .get("runebender")?
+        .get("command")?
+        .as_str()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .map(str::to_owned)
+}
+
+fn toml_runebender_command(path: &Path) -> Option<String> {
+    let (bytes, _) = guarded_file::read_regular(path, 8 << 20).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let document = text.parse::<toml_edit::Document>().ok()?;
+    document
+        .get("mcp_servers")?
+        .as_table_like()?
+        .get("runebender")?
+        .as_table_like()?
+        .get("command")?
+        .as_str()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .map(str::to_owned)
+}
+
+fn client_runebender_command(client: McpClient, home: &Path) -> Option<String> {
+    let path = client.config_path(home);
+    match client {
+        McpClient::Codex => toml_runebender_command(&path),
+        _ => json_runebender_command(&path),
+    }
+}
+
+fn antigravity_plugin_mcp_path(home: &Path) -> PathBuf {
+    home.join(".gemini/config/plugins/runebender/mcp_config.json")
+}
+
+/// Inspect existing MCP client configs under `home` without writing anything.
+pub(crate) fn detect_installed_ai_clients(home: &Path, current_exe: &Path) -> InstalledAiClients {
+    let plugin_cmd = json_runebender_command(&antigravity_plugin_mcp_path(home));
+    let ag_desktop_cmd = client_runebender_command(McpClient::AntigravityDesktop, home);
+    let ag_shared_cmd = client_runebender_command(McpClient::Antigravity, home);
+    let gemini_cmd = client_runebender_command(McpClient::GeminiCli, home);
+    let claude_code_cmd = client_runebender_command(McpClient::ClaudeCode, home);
+    let claude_desktop_cmd = client_runebender_command(McpClient::ClaudeDesktop, home);
+    let cursor_cmd = client_runebender_command(McpClient::Cursor, home);
+    let codex_cmd = client_runebender_command(McpClient::Codex, home);
+
+    let mut configured_clients = Vec::new();
+    if plugin_cmd.is_some() || ag_desktop_cmd.is_some() || ag_shared_cmd.is_some() {
+        configured_clients.push("Google Antigravity");
+    }
+    if gemini_cmd.is_some() {
+        configured_clients.push("Gemini CLI");
+    }
+    if claude_code_cmd.is_some() || claude_desktop_cmd.is_some() {
+        configured_clients.push("Claude");
+    }
+    if cursor_cmd.is_some() {
+        configured_clients.push("Cursor");
+    }
+    if codex_cmd.is_some() {
+        configured_clients.push("Codex");
+    }
+
+    let antigravity_plugin_current = plugin_cmd
+        .as_deref()
+        .is_some_and(|cmd| command_matches_exe(cmd, current_exe))
+        && ag_desktop_cmd
+            .as_deref()
+            .is_some_and(|cmd| command_matches_exe(cmd, current_exe));
+
+    let has_stale_binary_path = [
+        plugin_cmd.as_deref(),
+        ag_desktop_cmd.as_deref(),
+        ag_shared_cmd.as_deref(),
+        gemini_cmd.as_deref(),
+        claude_code_cmd.as_deref(),
+        claude_desktop_cmd.as_deref(),
+        cursor_cmd.as_deref(),
+        codex_cmd.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|cmd| !command_matches_exe(cmd, current_exe));
+
+    InstalledAiClients {
+        configured_clients,
+        antigravity_plugin_current,
+        has_stale_binary_path,
+    }
+}
+
+/// Install live MCP configs, bundled skills, and the Antigravity plugin for all supported clients.
+pub(crate) fn install_all_for_desktop(
+    home: &Path,
+    binary: &Path,
+) -> Result<InstalledAiClients, String> {
+    install(&[], false, home, binary, &[])?;
+    sync_skills(&[], home, false, true)?;
+    sync_antigravity_plugin(&[], home, binary, &[], false, true)?;
+    Ok(detect_installed_ai_clients(home, binary))
+}
+
+/// Refresh only already-configured Runebender MCP entries and skills after an app bundle move.
+pub(crate) fn refresh_existing_for_desktop(
+    home: &Path,
+    binary: &Path,
+) -> Result<InstalledAiClients, String> {
+    let existing_clients: Vec<McpClient> = McpClient::ALL
+        .into_iter()
+        .filter(|&client| client_runebender_command(client, home).is_some())
+        .collect();
+    let plugin_existed = json_runebender_command(&antigravity_plugin_mcp_path(home)).is_some();
+    if !existing_clients.is_empty() {
+        install(&existing_clients, false, home, binary, &[])?;
+        sync_skills(&existing_clients, home, false, true)?;
+    }
+    if plugin_existed
+        || existing_clients.iter().any(|client| {
+            matches!(
+                client,
+                McpClient::Antigravity | McpClient::AntigravityDesktop
+            )
+        })
+    {
+        sync_antigravity_plugin(&[McpClient::Antigravity], home, binary, &[], false, true)?;
+    }
+    Ok(detect_installed_ai_clients(home, binary))
+}
+
 /// Writes the entry into each client's file. Returns one report per
 /// client, in order, and the first error.
 pub(crate) fn install(
@@ -197,7 +356,7 @@ pub(crate) fn sync_skills(
                 format!("runebender-{}", skill.name)
             };
             let mut parent = home.to_owned();
-            for component in root.split('/').chain([name.as_str()]) {
+            for component in root.split('/') {
                 parent.push(component);
                 match std::fs::symlink_metadata(&parent) {
                     Ok(metadata) if metadata.is_dir() => (),
@@ -211,6 +370,22 @@ pub(crate) fn sync_skills(
                     Err(error) => return Err(format!("{}: {error}", parent.display())),
                 }
             }
+            parent.push(name.as_str());
+            match std::fs::symlink_metadata(&parent) {
+                Ok(metadata) if metadata.is_dir() => (),
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    reports.push((parent, "kept symlink"));
+                    continue;
+                }
+                Ok(_) => return Err(format!("expected a directory at {}", parent.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !dry_run {
+                        std::fs::create_dir(&parent)
+                            .map_err(|e| format!("{}: {e}", parent.display()))?;
+                    }
+                }
+                Err(error) => return Err(format!("{}: {error}", parent.display())),
+            }
             let path = parent.join("SKILL.md");
             let before = match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_file() => Some(
@@ -218,6 +393,10 @@ pub(crate) fn sync_skills(
                         .map_err(|e| format!("{}: {e:?}", path.display()))?
                         .0,
                 ),
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    reports.push((path, "kept symlink"));
+                    continue;
+                }
                 Ok(_) => return Err(format!("expected a regular file at {}", path.display())),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -646,5 +825,63 @@ mod tests {
         let codex = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(codex.contains("command = \"/opt/rb\""));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn detect_and_refresh_handle_unconfigured_current_and_moved_app_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let old_bin = Path::new("/Volumes/Runebender/Runebender.app/Contents/MacOS/runebender");
+        let new_bin = Path::new("/Applications/Runebender.app/Contents/MacOS/runebender");
+
+        let empty = detect_installed_ai_clients(home.path(), new_bin);
+        assert!(empty.configured_clients.is_empty());
+        assert!(!empty.antigravity_plugin_current);
+        assert!(!empty.has_stale_binary_path);
+
+        // Install only Antigravity at the old DMG path.
+        install(
+            &[McpClient::AntigravityDesktop],
+            false,
+            home.path(),
+            old_bin,
+            &[],
+        )
+        .unwrap();
+        sync_antigravity_plugin(
+            &[McpClient::AntigravityDesktop],
+            home.path(),
+            old_bin,
+            &[],
+            false,
+            true,
+        )
+        .unwrap();
+
+        let at_old = detect_installed_ai_clients(home.path(), old_bin);
+        assert_eq!(at_old.configured_clients, vec!["Google Antigravity"]);
+        assert!(at_old.antigravity_plugin_current);
+        assert!(!at_old.has_stale_binary_path);
+
+        let moved = detect_installed_ai_clients(home.path(), new_bin);
+        assert_eq!(moved.configured_clients, vec!["Google Antigravity"]);
+        assert!(!moved.antigravity_plugin_current);
+        assert!(moved.has_stale_binary_path);
+
+        // Refreshing existing entries updates Antigravity without creating Cursor or Claude files.
+        let refreshed = refresh_existing_for_desktop(home.path(), new_bin).unwrap();
+        assert_eq!(refreshed.configured_clients, vec!["Google Antigravity"]);
+        assert!(refreshed.antigravity_plugin_current);
+        assert!(!refreshed.has_stale_binary_path);
+        assert!(!home.path().join(".cursor/mcp.json").exists());
+        assert!(!home.path().join(".claude.json").exists());
+
+        // Full desktop connect configures all clients and makes Antigravity current.
+        let full = install_all_for_desktop(home.path(), new_bin).unwrap();
+        assert!(full.antigravity_plugin_current);
+        assert!(!full.has_stale_binary_path);
+        assert!(full.configured_clients.contains(&"Google Antigravity"));
+        assert!(full.configured_clients.contains(&"Gemini CLI"));
+        assert!(full.configured_clients.contains(&"Claude"));
+        assert!(full.configured_clients.contains(&"Cursor"));
     }
 }
