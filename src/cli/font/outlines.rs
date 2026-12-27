@@ -330,6 +330,9 @@ struct TraceExtraArgs {
     /// Optional `.ufo` or `.lilufo` path to create or update with traced outlines and specimen underlays.
     #[arg(long)]
     write_font: Option<PathBuf>,
+    /// Create a minimal font containing only `.notdef`, `space`, and the traced glyphs when `--write-font` creates a new font.
+    #[arg(long)]
+    minimal: bool,
     /// Units per em to set on `--write-font`.
     #[arg(long)]
     upm: Option<f64>,
@@ -508,6 +511,7 @@ struct TraceFontWriteOptions<'a> {
     sibling_boxes_px: &'a [[u32; 4]],
     filter_colored_guides: bool,
     invert: bool,
+    minimal: bool,
     font_info: TraceFontInfoOverrides<'a>,
 }
 
@@ -525,7 +529,24 @@ fn write_traced_drafts_to_font(
     let mut project = if existed {
         open_project(path)?
     } else {
-        Project::new_font(path.to_path_buf())
+        let mut created = Project::new_font(path.to_path_buf());
+        if options.minimal {
+            let prune: Vec<String> = created
+                .glyph_names()
+                .filter(|&name| {
+                    name != ".notdef"
+                        && name != "space"
+                        && !drafts.iter().any(|draft| draft.glyph == name)
+                })
+                .map(str::to_owned)
+                .collect();
+            for name in prune {
+                created
+                    .remove_document_glyph(&name)
+                    .map_err(|error| CliError::failed(error.to_string()))?;
+            }
+        }
+        created
     };
     let source_id = project.source_id(options.source_index).ok_or_else(|| {
         CliError::usage(format!("source {} does not exist", options.source_index))
@@ -919,6 +940,7 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
             sibling_boxes_px: &parsed_sibling_boxes_px,
             filter_colored_guides,
             invert: extra.invert,
+            minimal: extra.minimal,
             font_info: TraceFontInfoOverrides {
                 family: extra.family.as_deref(),
                 upm: extra.upm,

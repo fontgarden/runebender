@@ -949,7 +949,7 @@ pub struct TraceQualityOptions {
     pub smooth_keep_corner_deg: f64,
     /// Upscale low-resolution crops and deconvolve ink-bled valleys before tracing.
     pub recover_valleys: bool,
-    /// Quantize off-curve handles to `0.0625` font units instead of integer `1.0` units so G2 tangents stay exact.
+    /// Allow `0.5` half-integer off-curve fallback on tiny micro-handles when no integer pair keeps `< 0.45°` G1 collinearity.
     pub allow_off_grid_handles: bool,
     /// Optional target x-height in font units for snapping flat or serifed tops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1250,7 +1250,7 @@ fn ink_bbox(gray: &image::GrayImage, rect: [u32; 4], invert: bool) -> Option<[u3
             }
         }
     }
-    (min_x < max_x && min_y < max_y).then_some([min_x, min_y, max_x - min_x, max_y - min_y])
+    (min_x < max_x && min_y < max_y).then(|| [min_x, min_y, max_x - min_x, max_y - min_y])
 }
 
 /// Sub-pixel vertical bounds `(y_top, y_bot)` where row ink darkness crosses the 50% (`128.0`) iso-level.
@@ -1323,6 +1323,87 @@ fn subpixel_50pct_y_bounds(
         f64::from(y_end)
     };
     (y_bot > y_top + 1e-3).then_some((y_top, y_bot))
+}
+
+/// Sub-pixel horizontal bounds `(x_left, x_right)` where column ink darkness crosses the 50% (`128.0`) iso-level.
+///
+/// Uses a robust per-column darkness rank (3rd-darkest pixel for crops at least 8 px tall) so
+/// single-pixel dust speckles cannot skew bounds, while avoiding anti-aliased gray halo inflation.
+fn subpixel_50pct_x_bounds(
+    gray: &image::GrayImage,
+    rect: [u32; 4],
+    invert: bool,
+) -> Option<(f64, f64)> {
+    let [rx, ry, rw, rh] = rect;
+    let x_end = rx.saturating_add(rw).min(gray.width());
+    let y_end = ry.saturating_add(rh).min(gray.height());
+    let width = x_end.saturating_sub(rx);
+    let height = y_end.saturating_sub(ry);
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let rank = if height >= 8 {
+        2_usize
+    } else if height >= 4 {
+        1_usize
+    } else {
+        0_usize
+    };
+
+    let mut col_luma = Vec::with_capacity(width as usize);
+    for x in rx..x_end {
+        let mut darkest = [255_u8; 3];
+        for y in ry..y_end {
+            let raw = gray.get_pixel(x, y).0[0];
+            let v = if invert { 255 - raw } else { raw };
+            if v < darkest[0] {
+                darkest[2] = darkest[1];
+                darkest[1] = darkest[0];
+                darkest[0] = v;
+            } else if v < darkest[1] {
+                darkest[2] = darkest[1];
+                darkest[1] = v;
+            } else if v < darkest[2] {
+                darkest[2] = v;
+            }
+        }
+        col_luma.push(f64::from(darkest[rank]));
+    }
+
+    let left_c = col_luma.iter().position(|&v| v <= 128.0);
+    let right_c = col_luma.iter().rposition(|&v| v <= 128.0);
+    let (Some(left_c), Some(right_c)) = (left_c, right_c) else {
+        let bbox = ink_bbox(gray, rect, invert)?;
+        return Some((f64::from(bbox[0]), f64::from(bbox[0] + bbox[2])));
+    };
+
+    let x_left = if left_c > 0 {
+        let v_before = col_luma[left_c - 1];
+        let v_here = col_luma[left_c];
+        let t = ((v_before - 128.0) / (v_before - v_here).max(1e-6)).clamp(0.0, 1.0);
+        f64::from(rx) + (left_c as f64 - 0.5) + t
+    } else {
+        f64::from(rx)
+    };
+    let x_right = if right_c + 1 < col_luma.len() {
+        let v_here = col_luma[right_c];
+        let v_after = col_luma[right_c + 1];
+        let t = ((128.0 - v_here) / (v_after - v_here).max(1e-6)).clamp(0.0, 1.0);
+        f64::from(rx) + (right_c as f64 + 0.5) + t
+    } else {
+        f64::from(x_end)
+    };
+    (x_right > x_left + 1e-3).then_some((x_left, x_right))
+}
+
+/// Clamp `target_px_y` into `0.0..=f64::from(crop_h)` while carrying any out-of-crop vertical
+/// baseline offset in `font_baseline_y` so raised glyphs and below-baseline crops retain exact
+/// font-unit vertical placement.
+fn calibrated_vertical_placement(target_px_y: f64, crop_h: u32, fupp: f64) -> (f64, f64) {
+    let clamped_px_y = target_px_y.clamp(0.0, f64::from(crop_h));
+    let font_baseline_y = (target_px_y - clamped_px_y) * fupp;
+    (clamped_px_y, font_baseline_y)
 }
 
 /// Segment a horizontal strip into 3 glyph bounding boxes `[left, target, right]`.
@@ -1409,7 +1490,7 @@ fn mask_sibling_ink(
             let y0 = sy.max(cy);
             let x1 = sx.saturating_add(sw).min(cx + cw);
             let y1 = sy.saturating_add(sh).min(cy + ch);
-            (x0 < x1 && y0 < y1).then_some([x0 - cx, y0 - cy, x1 - x0, y1 - y0])
+            (x0 < x1 && y0 < y1).then(|| [x0 - cx, y0 - cy, x1 - x0, y1 - y0])
         })
         .collect();
     if local_siblings.is_empty() {
@@ -1852,7 +1933,7 @@ fn fit_merged_cubic(s1: &CubicSeg, s2: &CubicSeg) -> Option<(CubicSeg, f64)> {
     }
     let det = a00 * a11 - a01 * a01;
     let chord_third = (p0.distance(p3) / 3.0).max(1.0);
-    let max_handle = 1.4 * total_len;
+    let max_handle = 0.88 * total_len;
     let (alpha, beta) = if det.abs() >= 1e-9 {
         let a = (a11 * rhs0 - a01 * rhs1) / det;
         let b = (a00 * rhs1 - a01 * rhs0) / det;
@@ -1877,6 +1958,17 @@ fn fit_merged_cubic(s1: &CubicSeg, s2: &CubicSeg) -> Option<(CubicSeg, f64)> {
 
     let h1 = p0 + t0 * alpha;
     let h2 = p3 + t1 * beta;
+    let is_bunched_leg = s1.p0.distance(s1.p3) < 16.0 || s2.p0.distance(s2.p3) < 16.0;
+    let chord = p0.distance(p3);
+    if !is_bunched_leg && chord >= 55.0 {
+        let min_h = (0.10 * chord).max(6.0);
+        if alpha < min_h || beta < min_h {
+            return None;
+        }
+        if alpha.max(beta) > 3.8 * alpha.min(beta).max(1e-6) {
+            return None;
+        }
+    }
     let candidate = CubicBez::new(p0, h1, h2, p3);
 
     // Measure bidirectional max sampled distance across 9 samples.
@@ -1920,6 +2012,121 @@ enum ExtremumLock {
     HorizontalY,
 }
 
+/// Classify whether a smooth node `p` should lock its tangent to exact vertical (`VerticalX`) or
+/// horizontal (`HorizontalY`).
+///
+/// Rejects bogus H/V locks on inner concave L-crotches (`H` stem-to-crossbar junctions) and
+/// diagonal hairpin valley tips (`u` cut-in notch apex, `a` upper aperture pocket) where locking
+/// horizontal or vertical would force a retrograde handle hook across the stroke or counter.
+fn classify_smooth_hv_extremum(
+    p_prev: kurbo::Point,
+    p: kurbo::Point,
+    p_next: kurbo::Point,
+    d_in: kurbo::Vec2,
+    d_out: kurbo::Vec2,
+) -> ExtremumLock {
+    let l_in = d_in.hypot();
+    let l_out = d_out.hypot();
+    if l_in < 1e-6 || l_out < 1e-6 {
+        return ExtremumLock::None;
+    }
+    let avg = d_in / l_in + d_out / l_out;
+    let dir = if avg.hypot() > 1e-9 {
+        avg / avg.hypot()
+    } else {
+        d_out / l_out
+    };
+
+    let c_in = p - p_prev;
+    let c_out = p_next - p;
+
+    // 1. Long plumb vertical stem wall or flat horizontal bar wall transitioning monotonically
+    //    into a bowl, arch, or serif curve (e.g. `u` inner counter wall, `H` outer stem fillet).
+    let max_stem_tan = 40.0_f64.to_radians().tan();
+    let in_is_plumb_v = c_in.y.abs() >= 135.0 && c_in.x.abs() <= 0.045 * c_in.y.abs();
+    let out_is_plumb_v = c_out.y.abs() >= 135.0 && c_out.x.abs() <= 0.045 * c_out.y.abs();
+    if dir.x.abs() <= dir.y.abs() * max_stem_tan
+        && ((in_is_plumb_v
+            && c_out.y * c_in.y >= 10.0 * c_in.y.abs()
+            && c_out.y.abs() >= 0.22 * c_out.x.abs())
+            || (out_is_plumb_v
+                && c_in.y * c_out.y >= 10.0 * c_out.y.abs()
+                && c_in.y.abs() >= 0.22 * c_in.x.abs()))
+    {
+        return ExtremumLock::VerticalX;
+    }
+    let in_is_flat_h = c_in.x.abs() >= 135.0 && c_in.y.abs() <= 0.045 * c_in.x.abs();
+    let out_is_flat_h = c_out.x.abs() >= 135.0 && c_out.y.abs() <= 0.045 * c_out.x.abs();
+    if dir.y.abs() <= dir.x.abs() * max_stem_tan
+        && ((in_is_flat_h
+            && c_out.x * c_in.x >= 10.0 * c_in.x.abs()
+            && c_out.x.abs() >= 0.22 * c_out.y.abs())
+            || (out_is_flat_h
+                && c_in.x * c_out.x >= 10.0 * c_out.x.abs()
+                && c_in.x.abs() >= 0.22 * c_in.y.abs()))
+    {
+        return ExtremumLock::HorizontalY;
+    }
+
+    // 2. True smooth local X/Y extremum or near-axis tangent (`<= 8°`), requiring monotonic
+    //    travel along the locked tangent axis on both sides, natural tangent within `40°`, and
+    //    neither adjacent chord being a steep perpendicular wall (`>= 16 u` at `> 76.5°`).
+    let loc_x = is_local_x_extremum(p_prev, p, p_next);
+    let loc_y = is_local_y_extremum(p_prev, p, p_next);
+    let hv_tol_tan = 8.0_f64.to_radians().tan();
+    let max_lock_tan = 40.0_f64.to_radians().tan();
+    let near_v = dir.x.abs() <= dir.y.abs() * hv_tol_tan;
+    let near_h = dir.y.abs() <= dir.x.abs() * hv_tol_tan;
+
+    let sign_y = if dir.y.abs() >= 1e-6 {
+        dir.y.signum()
+    } else if (c_in.y + c_out.y) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let sign_x = if dir.x.abs() >= 1e-6 {
+        dir.x.signum()
+    } else if (c_in.x + c_out.x) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+
+    let c_in_len = c_in.hypot();
+    let c_out_len = c_out.hypot();
+    let can_v = (loc_x || near_v)
+        && c_in.y * sign_y > 0.0
+        && c_out.y * sign_y > 0.0
+        && (c_in.y.abs() >= 4.0 || near_v)
+        && (c_out.y.abs() >= 4.0 || near_v)
+        && (c_in.y.abs() >= 0.24 * c_in.x.abs() || c_in_len < 16.0)
+        && (c_out.y.abs() >= 0.24 * c_out.x.abs() || c_out_len < 16.0)
+        && dir.x.abs() <= dir.y.abs() * max_lock_tan;
+
+    let can_h = (loc_y || near_h)
+        && c_in.x * sign_x > 0.0
+        && c_out.x * sign_x > 0.0
+        && (c_in.x.abs() >= 4.0 || near_h)
+        && (c_out.x.abs() >= 4.0 || near_h)
+        && (c_in.x.abs() >= 0.24 * c_in.y.abs() || c_in_len < 16.0)
+        && (c_out.x.abs() >= 0.24 * c_out.y.abs() || c_out_len < 16.0)
+        && dir.y.abs() <= dir.x.abs() * max_lock_tan;
+
+    match (can_v, can_h) {
+        (true, true) => {
+            if dir.x.abs() <= dir.y.abs() {
+                ExtremumLock::VerticalX
+            } else {
+                ExtremumLock::HorizontalY
+            }
+        }
+        (true, false) => ExtremumLock::VerticalX,
+        (false, true) => ExtremumLock::HorizontalY,
+        (false, false) => ExtremumLock::None,
+    }
+}
+
 fn quantize_scalar(value: f64, step: f64) -> f64 {
     (value / step).round() * step
 }
@@ -1957,6 +2164,13 @@ fn hv_handle_in_bounds(
 ) -> bool {
     let dx = p3.x - p0.x;
     let dy = p3.y - p0.y;
+    let chord = dx.hypot(dy);
+    if chord >= 12.0 {
+        let u = kurbo::Vec2::new(dx / chord, dy / chord);
+        if (h1 - p0).dot(u) > 0.86 * chord || (p3 - h2).dot(u) > 0.86 * chord {
+            return false;
+        }
+    }
     match lock0 {
         ExtremumLock::VerticalX => {
             let hy = h1.y - p0.y;
@@ -2037,6 +2251,9 @@ fn hv_handle_in_bounds(
             if lock0 == ExtremumLock::VerticalX
                 && ((p3.x < p0.x && h2.x > p0.x + 0.5) || (p3.x > p0.x && h2.x < p0.x - 0.5))
             {
+                return false;
+            }
+            if (dy > 12.0 && h2.y < p0.y - 0.5) || (dy < -12.0 && h2.y > p0.y + 0.5) {
                 return false;
             }
         }
@@ -2166,6 +2383,30 @@ fn clamp_hv_segment_handles(segs: &mut [CubicSeg], locks: &[ExtremumLock]) {
                         segs[i].h2 = p3 + (segs[i].h2 - p3) * scale;
                     }
                 }
+                // Prevent an unlocked incoming handle on a monotonic rise/fall from shooting past
+                // `p0` and forming an S-loop at a concave waist junction (e.g. `R` bowl-to-leg).
+                if (dy > 12.0 && segs[i].h2.y < p0.y) || (dy < -12.0 && segs[i].h2.y > p0.y) {
+                    let hy = segs[i].h2.y - p3.y;
+                    if hy.abs() > 1e-6 {
+                        let scale = (0.96 * (p0.y - p3.y) / hy).clamp(0.05, 1.0);
+                        segs[i].h2 = p3 + (segs[i].h2 - p3) * scale;
+                    }
+                }
+            }
+        }
+
+        let chord = dx.hypot(dy);
+        if chord >= 12.0 {
+            let u = kurbo::Vec2::new(dx / chord, dy / chord);
+            let v1 = segs[i].h1 - p0;
+            let p1 = v1.dot(u);
+            if p1 > 0.84 * chord {
+                segs[i].h1 = p0 + v1 * (0.84 * chord / p1);
+            }
+            let v2 = p3 - segs[i].h2;
+            let p2 = v2.dot(u);
+            if p2 > 0.84 * chord {
+                segs[i].h2 = p3 - v2 * (0.84 * chord / p2);
             }
         }
     }
@@ -2252,16 +2493,43 @@ fn align_rings_to_metric_lines(
         .map(f64::round);
 
     if let Some(target) = top_target {
-        // Measure horizontal span of the glyph within 3.5 u of `max_y` to distinguish broad
-        // flat/serif tops from narrow round-bowl apexes (such as `o`, `c`, `e`, `O`).
+        let mut top_maxima: Vec<(usize, usize, f64, f64)> = Vec::new();
+        for (r_idx, (segs, locks)) in rings.iter().zip(all_locks.iter()).enumerate() {
+            let len = segs.len();
+            for i in 0..len {
+                if locks[i] != ExtremumLock::HorizontalY {
+                    continue;
+                }
+                let prev = (i + len - 1) % len;
+                let p = segs[i].p0;
+                if p.y < max_y - 16.0 || (p.y - target).abs() > 28.0 {
+                    continue;
+                }
+                // Require an actual local top maximum or flat-bar endpoint (`<= 2 u` below either neighbor),
+                // not a sloping shoulder 7 u down the side of a round `o` arch.
+                let is_top_max = p.y >= segs[prev].p0.y - 2.0
+                    && p.y >= segs[i].p3.y - 2.0
+                    && (p.y >= segs[prev].p0.y - 0.5 || p.y >= segs[i].p3.y - 0.5);
+                if !is_top_max {
+                    continue;
+                }
+                let k_in =
+                    curvature_end(segs[prev].p0, segs[prev].h1, segs[prev].h2, segs[prev].p3);
+                let k_out = curvature_start(segs[i].p0, segs[i].h1, segs[i].h2, segs[i].p3);
+                top_maxima.push((r_idx, i, p.x, k_in.abs().max(k_out.abs())));
+            }
+        }
+
+        // Measure horizontal span of the glyph within 2.0 u of `max_y` to distinguish genuinely
+        // flat/serifed tops from curved round-bowl apexes (`o`, `c`, `e`, `O`, `S`).
         let mut top_band_min_x = f64::INFINITY;
         let mut top_band_max_x = f64::NEG_INFINITY;
         for segs in rings.iter() {
             for seg in segs {
                 let c = CubicBez::new(seg.p0, seg.h1, seg.h2, seg.p3);
-                for step in 0..=8 {
-                    let pt = c.eval(f64::from(step) / 8.0);
-                    if pt.y >= max_y - 3.5 {
+                for step in 0..=16 {
+                    let pt = c.eval(f64::from(step) / 16.0);
+                    if pt.y >= max_y - 2.0 {
                         top_band_min_x = top_band_min_x.min(pt.x);
                         top_band_max_x = top_band_max_x.max(pt.x);
                     }
@@ -2274,34 +2542,19 @@ fn align_rings_to_metric_lines(
             0.0
         };
 
-        let mut top_maxima: Vec<(usize, usize, f64, f64)> = Vec::new();
-        for (r_idx, (segs, locks)) in rings.iter().zip(all_locks.iter()).enumerate() {
-            let len = segs.len();
-            for i in 0..len {
-                if locks[i] != ExtremumLock::HorizontalY {
-                    continue;
+        let multi_stem_top = top_maxima.iter().any(|a| {
+            top_maxima.iter().any(|b| {
+                if (a.2 - b.2).abs() < 60.0 {
+                    return false;
                 }
-                let prev = (i + len - 1) % len;
-                let p = segs[i].p0;
-                if p.y < max_y - 20.0 || (p.y - target).abs() > 28.0 {
-                    continue;
+                if a.0 != b.0 {
+                    return true;
                 }
-                let is_top_max = p.y >= segs[prev].p0.y - 8.0
-                    && p.y >= segs[i].p3.y - 8.0
-                    && (p.y >= segs[prev].p0.y - 0.5 || p.y >= segs[i].p3.y - 0.5);
-                if !is_top_max {
-                    continue;
-                }
-                let k_in =
-                    curvature_end(segs[prev].p0, segs[prev].h1, segs[prev].h2, segs[prev].p3);
-                let k_out = curvature_start(segs[i].p0, segs[i].h1, segs[i].h2, segs[i].p3);
-                top_maxima.push((r_idx, i, p.x, k_in.abs().max(k_out.abs())));
-            }
-        }
-
-        let multi_stem_top = top_maxima
-            .iter()
-            .any(|a| top_maxima.iter().any(|b| (a.2 - b.2).abs() >= 60.0));
+                let ring_len = rings[a.0].len();
+                let dist_idx = (a.1 + ring_len - b.1) % ring_len;
+                dist_idx > 1 && dist_idx + 1 < ring_len
+            })
+        });
         let low_curv_flat_top = top_maxima.iter().any(|m| m.3 < 0.0022);
         let is_flat_or_serif_top = multi_stem_top || top_flat_width >= 120.0 || low_curv_flat_top;
 
@@ -2331,33 +2584,66 @@ fn align_rings_to_metric_lines(
         }
     }
 
-    // 2. Baseline (`y = 0.0`) alignment for flat feet and near-baseline minima, while preserving
-    //    deeper optical round-bowl overshoots (`y < -6.0` with curved bottom `k >= 0.0035`).
-    for (r_idx, segs) in rings.iter_mut().enumerate() {
-        let locks = &all_locks[r_idx];
+    // 2. Baseline (`y = 0.0`) alignment for flat feet, multi-foot bottoms, and near-baseline
+    //    minima, while preserving single round-bowl optical overshoots (`y < -6.0`).
+    let mut bot_candidates: Vec<(usize, usize, f64, f64, bool)> = Vec::new();
+    for (r_idx, (segs, locks)) in rings.iter().zip(all_locks.iter()).enumerate() {
         let len = segs.len();
-        let mut to_snap = Vec::new();
         for i in 0..len {
             if locks[i] != ExtremumLock::HorizontalY {
                 continue;
             }
             let prev = (i + len - 1) % len;
             let p = segs[i].p0;
-            let is_bot_min = p.y <= segs[prev].p0.y + 4.0
-                && p.y <= segs[i].p3.y + 4.0
+            let is_bot_min = p.y <= segs[prev].p0.y + 2.0
+                && p.y <= segs[i].p3.y + 2.0
                 && (p.y <= segs[prev].p0.y + 0.5 || p.y <= segs[i].p3.y + 0.5);
-            if !is_bot_min {
+            if !is_bot_min || !(-18.0..=18.0).contains(&p.y) {
                 continue;
             }
             let k_in = curvature_end(segs[prev].p0, segs[prev].h1, segs[prev].h2, segs[prev].p3);
             let k_out = curvature_start(segs[i].p0, segs[i].h1, segs[i].h2, segs[i].p3);
-            let k_max = k_in.abs().max(k_out.abs());
-            let near_baseline = (-6.0..=10.0).contains(&p.y);
-            let flat_foot = (-16.0..=18.0).contains(&p.y) && k_max < 0.0035;
-            if near_baseline || flat_foot {
-                to_snap.push(i);
-            }
+            let in_flat_sole = (p.x - segs[prev].p0.x).abs() >= 80.0
+                && (segs[prev].p0.y - p.y).abs() <= 48.0
+                && k_in.abs() < 0.0035;
+            let out_flat_sole = (segs[i].p3.x - p.x).abs() >= 80.0
+                && (segs[i].p3.y - p.y).abs() <= 48.0
+                && k_out.abs() < 0.0035;
+            let has_flat_sole =
+                in_flat_sole || out_flat_sole || k_in.abs().max(k_out.abs()) < 0.0035;
+            bot_candidates.push((r_idx, i, p.x, p.y, has_flat_sole));
         }
+    }
+    let multi_foot_bottom = bot_candidates.iter().any(|a| {
+        (-14.0..=14.0).contains(&a.3)
+            && bot_candidates.iter().any(|b| {
+                if !(-14.0..=14.0).contains(&b.3) || (a.2 - b.2).abs() < 80.0 {
+                    return false;
+                }
+                if a.0 != b.0 {
+                    return true;
+                }
+                let ring_len = rings[a.0].len();
+                let dist_idx = (a.1 + ring_len - b.1) % ring_len;
+                dist_idx > 1 && dist_idx + 1 < ring_len
+            })
+    });
+
+    for (r_idx, segs) in rings.iter_mut().enumerate() {
+        let locks = &all_locks[r_idx];
+        let len = segs.len();
+        let to_snap: Vec<usize> = bot_candidates
+            .iter()
+            .filter_map(|&(cand_r, i, _, py, has_flat_sole)| {
+                if cand_r != r_idx {
+                    return None;
+                }
+                let near_baseline = (-6.0..=10.0).contains(&py);
+                let flat_foot = (-16.0..=18.0).contains(&py) && has_flat_sole;
+                let paired_foot = multi_foot_bottom && (-14.0..=14.0).contains(&py);
+                (near_baseline || flat_foot || paired_foot).then_some(i)
+            })
+            .collect();
         for &i in &to_snap {
             snap_horizontal_node_y(segs, locks, i, 0.0, false);
         }
@@ -2375,7 +2661,7 @@ fn align_rings_to_metric_lines(
                 let prev = (i + len - 1) % len;
                 let next = (i + 1) % len;
                 let y = segs[i].p0.y;
-                if (snapped_mask[prev] || snapped_mask[next]) && (-6.0..0.0).contains(&y) {
+                if (snapped_mask[prev] || snapped_mask[next]) && (-10.0..0.0).contains(&y) {
                     let dy = -y;
                     segs[i].p0.y = 0.0;
                     segs[prev].p3.y = 0.0;
@@ -2392,8 +2678,8 @@ fn align_rings_to_metric_lines(
 }
 
 /// Apply `Organic` / `SmoothG2` post-trace fairing: smooth-only or corner-preserving topology,
-/// hand-drawn point simplification, integer on-curve snapping, H/V extremum handle locking,
-/// metric-line alignment, G2 harmonization, and dyadic (`0.0625`) handle quantization.
+/// hand-drawn point simplification, clean even-integer on-curve snapping, H/V extremum handle
+/// locking, metric-line alignment, G2 harmonization, and clean integer handle quantization.
 fn fair_organic_contours(
     contours: Vec<DrawingContour>,
     quality: TraceQualityOptions,
@@ -2447,10 +2733,113 @@ fn fair_organic_contours(
             }
         }
 
-        // 1. Set smooth flags (`Organic` defaults to 100% smooth when `smooth_keep_corner_deg >= 179.5`).
-        for i in 0..n {
+        // 1. In smooth-only (`!keep_corners`) mode, round genuine non-smooth L-corners and
+        //    stem-to-arch T-junctions detected by `img2bez` (`!seg_b.start_smooth && turn >= 52°`,
+        //    e.g. `H` outer arch meeting vertical stem at `[340, 550]` or inner counter top
+        //    `[340, 483]`) via exact De Casteljau subdivision + a short G1 fillet arc BEFORE
+        //    forcing `start_smooth = true`, so long arches keep `img2bez`'s exact curve fit
+        //    instead of swinging off the ink. Narrow hairpin V-notches (`fillet_chord < 18 u`,
+        //    e.g. `u` cut-in notch) remain single valley-apex nodes so points never bunch.
+        if !keep_corners && segs.len() >= 3 {
+            use kurbo::{CubicBez, ParamCurve as _, ParamCurveArclen as _};
+
+            let mut idx = 0;
+            while idx < segs.len() {
+                let cur_len = segs.len();
+                let prev = (idx + cur_len - 1) % cur_len;
+                let seg_a = segs[prev];
+                let seg_b = segs[idx];
+                let chord_a = seg_a.p0.distance(seg_a.p3);
+                let chord_b = seg_b.p0.distance(seg_b.p3);
+                let turn = angle_between_deg(incoming_tangent(&seg_a), outgoing_tangent(&seg_b));
+                if !seg_b.start_smooth && turn >= 52.0 && chord_a >= 42.0 && chord_b >= 42.0 {
+                    let bez_a = CubicBez::new(seg_a.p0, seg_a.h1, seg_a.h2, seg_a.p3);
+                    let bez_b = CubicBez::new(seg_b.p0, seg_b.h1, seg_b.h2, seg_b.p3);
+                    let arc_a = bez_a.arclen(0.25);
+                    let arc_b = bez_b.arclen(0.25);
+                    let r = 16.0_f64.min(0.28 * arc_a).min(0.28 * arc_b);
+                    if r >= 11.0 {
+                        let (mut lo_a, mut hi_a) = (0.50_f64, 0.98_f64);
+                        for _ in 0..7 {
+                            let mid = 0.5 * (lo_a + hi_a);
+                            if bez_a.subsegment(mid..1.0).arclen(0.25) > r {
+                                lo_a = mid;
+                            } else {
+                                hi_a = mid;
+                            }
+                        }
+                        let t_a = 0.5 * (lo_a + hi_a);
+                        let (mut lo_b, mut hi_b) = (0.02_f64, 0.50_f64);
+                        for _ in 0..7 {
+                            let mid = 0.5 * (lo_b + hi_b);
+                            if bez_b.subsegment(0.0..mid).arclen(0.25) < r {
+                                lo_b = mid;
+                            } else {
+                                hi_b = mid;
+                            }
+                        }
+                        let t_b = 0.5 * (lo_b + hi_b);
+                        let left_a = bez_a.subsegment(0.0..t_a);
+                        let right_b = bez_b.subsegment(t_b..1.0);
+                        let p_a = left_a.p3;
+                        let p_b = right_b.p0;
+                        let fillet_chord = p_a.distance(p_b);
+                        if fillet_chord >= 18.0
+                            && left_a.p0.distance(p_a) >= 22.0
+                            && p_b.distance(right_b.p3) >= 22.0
+                        {
+                            let va = left_a.p3 - left_a.p2;
+                            let vb = right_b.p1 - right_b.p0;
+                            let ua = if va.hypot() > 1e-6 {
+                                va / va.hypot()
+                            } else {
+                                (left_a.p3 - left_a.p0) / left_a.p0.distance(left_a.p3).max(1.0)
+                            };
+                            let ub = if vb.hypot() > 1e-6 {
+                                vb / vb.hypot()
+                            } else {
+                                (right_b.p3 - right_b.p0) / right_b.p0.distance(right_b.p3).max(1.0)
+                            };
+                            let h_len = (0.39 * fillet_chord).max(5.0);
+                            segs[prev] = CubicSeg {
+                                p0: left_a.p0,
+                                h1: left_a.p1,
+                                h2: left_a.p2,
+                                p3: p_a,
+                                start_smooth: seg_a.start_smooth,
+                                is_line: false,
+                            };
+                            let fillet = CubicSeg {
+                                p0: p_a,
+                                h1: p_a + ua * h_len,
+                                h2: p_b - ub * h_len,
+                                p3: p_b,
+                                start_smooth: true,
+                                is_line: false,
+                            };
+                            segs[idx] = CubicSeg {
+                                p0: p_b,
+                                h1: right_b.p1,
+                                h2: right_b.p2,
+                                p3: right_b.p3,
+                                start_smooth: true,
+                                is_line: false,
+                            };
+                            segs.insert(idx, fillet);
+                            idx += 2;
+                            continue;
+                        }
+                    }
+                }
+                idx += 1;
+            }
+        }
+
+        // 1.5. Set smooth flags (`Organic` defaults to 100% smooth when `smooth_keep_corner_deg >= 179.5`).
+        let cur_n = segs.len();
+        for i in 0..cur_n {
             if keep_corners {
-                let prev = (i + n - 1) % n;
+                let prev = (i + cur_n - 1) % cur_n;
                 let turn =
                     angle_between_deg(incoming_tangent(&segs[prev]), outgoing_tangent(&segs[i]));
                 segs[i].start_smooth = turn <= corner_angle_limit;
@@ -2498,17 +2887,28 @@ fn fair_organic_contours(
                 if !segs[curr].start_smooth {
                     continue;
                 }
-                let is_global_ext = curr == idx_min_x
-                    || curr == idx_max_x
-                    || curr == idx_min_y
-                    || curr == idx_max_y;
-                if is_global_ext {
-                    continue;
-                }
                 let prev = (curr + len - 1) % len;
                 let p0 = segs[prev].p0;
                 let pm = segs[curr].p0;
                 let p3 = segs[curr].p3;
+                let l1 = p0.distance(pm);
+                let l2 = pm.distance(p3);
+                let is_global_ext = curr == idx_min_x
+                    || curr == idx_max_x
+                    || curr == idx_min_y
+                    || curr == idx_max_y;
+                // Protect true global contour extrema, except tiny off-axis micro-stubs (`< 20 u`
+                // next to another node within `3 u` of the contour bound, e.g. `H` counter `c1`).
+                if is_global_ext {
+                    let stub_near_bound = l1.min(l2) < 20.0
+                        && ((curr == idx_min_x && p0.x.min(p3.x) <= min_x + 3.0)
+                            || (curr == idx_max_x && p0.x.max(p3.x) >= max_x - 3.0)
+                            || (curr == idx_min_y && p0.y.min(p3.y) <= min_y + 3.0)
+                            || (curr == idx_max_y && p0.y.max(p3.y) >= max_y - 3.0));
+                    if !stub_near_bound {
+                        continue;
+                    }
+                }
                 let k_in =
                     curvature_end(segs[prev].p0, segs[prev].h1, segs[prev].h2, segs[prev].p3);
                 let k_out =
@@ -2518,19 +2918,35 @@ fn fair_organic_contours(
                 let min_handle = (pm - segs[prev].h2)
                     .hypot()
                     .min((segs[curr].h1 - pm).hypot());
-                let bunched = p0.distance(pm) < 15.0 || pm.distance(p3) < 15.0;
+                let bunched = l1 < 15.0 || l2 < 15.0;
+                // Protect structural stem-to-fillet and bar-to-serif transitions (a low-bend
+                // straight stem/bar meeting a curved fillet) without blocking uniform round
+                // bowls (`o`, `O`) from simplifying cleanly to 4 extremum nodes.
+                let turn_prev =
+                    angle_between_deg(outgoing_tangent(&segs[prev]), incoming_tangent(&segs[prev]));
+                let turn_curr =
+                    angle_between_deg(outgoing_tangent(&segs[curr]), incoming_tangent(&segs[curr]));
+                let is_stem_fillet_transition = !bunched
+                    && ((l1 >= 80.0 && turn_prev <= 10.0 && chord_turn >= 35.0)
+                        || (l2 >= 80.0 && turn_curr <= 10.0 && chord_turn >= 35.0));
+                let is_corner_fillet = !bunched
+                    && chord_turn >= 25.0
+                    && ((l1 <= 36.0 && turn_prev >= 55.0) || (l2 <= 36.0 && turn_curr >= 55.0));
                 let is_tight_apex = !bunched
-                    && ((k_peak > 0.030 && k_peak * contour_diag > 18.0)
+                    && (is_corner_fillet
+                        || (k_peak > 0.030 && k_peak * contour_diag > 18.0)
                         || (chord_turn > 50.0 && min_handle <= 18.0 && contour_diag >= 120.0)
                         || (chord_turn > 70.0 && min_handle <= 18.0));
-                if is_tight_apex {
+                if is_stem_fillet_transition || is_tight_apex {
                     continue;
                 }
 
-                let is_ext = is_prominent_extremum(p0, pm, p3);
-                let short_leg = p0.distance(pm) < 26.0 || pm.distance(p3) < 26.0;
+                let is_ext = is_prominent_extremum(p0, pm, p3) || is_global_ext;
+                let short_leg = l1 < 26.0 || l2 < 26.0;
                 let is_inflection = k_in * k_out < 0.0 && k_peak > 0.0025;
-                let max_allowed = if bunched {
+                let max_allowed = if is_global_ext {
+                    2.5
+                } else if bunched {
                     4.5
                 } else if !is_ext && !is_inflection {
                     4.8
@@ -2570,21 +2986,75 @@ fn fair_organic_contours(
             }
         }
 
-        // 3. Snap on-curve points to integer font units while carrying attached handle vectors.
+        // 3. Snap on-curve points to clean even (`2`-unit) integers (falling back to `1`-unit
+        //    integers near `< 17 u` chords so snapping never shrinks a chord below `15 u`) and
+        //    plumb-align long near-H/V stem/bar walls.
         let len = segs.len();
+        let snap_even = |v: f64| (v / 2.0).round() * 2.0;
         for i in 0..len {
             let prev = (i + len - 1) % len;
             let old_p = segs[i].p0;
-            let new_p = Point::new(old_p.x.round(), old_p.y.round());
+            let even_p = Point::new(snap_even(old_p.x), snap_even(old_p.y));
+            let use_even =
+                segs[prev].p0.distance(even_p) >= 15.5 && even_p.distance(segs[i].p3) >= 15.5;
+            let new_p = if use_even {
+                even_p
+            } else {
+                let int_p = Point::new(old_p.x.round(), old_p.y.round());
+                if segs[prev].p0.distance(int_p) >= 15.1 && int_p.distance(segs[i].p3) >= 15.1 {
+                    int_p
+                } else {
+                    old_p
+                }
+            };
             let delta = new_p - old_p;
             segs[i].p0 = new_p;
             segs[prev].p3 = new_p;
             segs[i].h1 += delta;
             segs[prev].h2 += delta;
         }
+        for i in 0..len {
+            let p0 = segs[i].p0;
+            let p3 = segs[i].p3;
+            let chord = p0.distance(p3);
+            let prev = (i + len - 1) % len;
+            let next = (i + 1) % len;
+            if chord >= 70.0 && (p3.x - p0.x).abs() > 0.0 && (p3.x - p0.x).abs() <= 4.0 {
+                let target_x = snap_even(0.5 * (p0.x + p3.x));
+                let cand0 = Point::new(target_x, p0.y);
+                let cand3 = Point::new(target_x, p3.y);
+                if segs[prev].p0.distance(cand0) >= 15.5 && cand3.distance(segs[next].p3) >= 15.5 {
+                    let dx0 = target_x - segs[i].p0.x;
+                    let dx3 = target_x - segs[i].p3.x;
+                    segs[i].p0.x = target_x;
+                    segs[prev].p3.x = target_x;
+                    segs[i].h1.x += dx0;
+                    segs[prev].h2.x += dx0;
+                    segs[next].p0.x = target_x;
+                    segs[i].p3.x = target_x;
+                    segs[next].h1.x += dx3;
+                    segs[i].h2.x += dx3;
+                }
+            } else if chord >= 110.0 && (p3.y - p0.y).abs() > 0.0 && (p3.y - p0.y).abs() <= 3.0 {
+                let target_y = snap_even(0.5 * (p0.y + p3.y));
+                let cand0 = Point::new(p0.x, target_y);
+                let cand3 = Point::new(p3.x, target_y);
+                if segs[prev].p0.distance(cand0) >= 15.5 && cand3.distance(segs[next].p3) >= 15.5 {
+                    let dy0 = target_y - segs[i].p0.y;
+                    let dy3 = target_y - segs[i].p3.y;
+                    segs[i].p0.y = target_y;
+                    segs[prev].p3.y = target_y;
+                    segs[i].h1.y += dy0;
+                    segs[prev].h2.y += dy0;
+                    segs[next].p0.y = target_y;
+                    segs[i].p3.y = target_y;
+                    segs[next].h1.y += dy3;
+                    segs[i].h2.y += dy3;
+                }
+            }
+        }
 
-        // 4. Identify H/V extremum locks and align smooth tangents to exact G1.
-        let hv_tol_tan = 8.0_f64.to_radians().tan();
+        // 4. Identify H/V extremum locks and align smooth tangents to exact G1 without retrograde hooks.
         let mut locks = vec![ExtremumLock::None; len];
         for i in 0..len {
             if !segs[i].start_smooth {
@@ -2595,57 +3065,104 @@ fn fair_organic_contours(
             let p = segs[i].p0;
             let p_next = segs[i].p3;
 
-            let din = incoming_tangent(&segs[prev]);
-            let dout = outgoing_tangent(&segs[i]);
-            let lin = din.hypot();
-            let lout = dout.hypot();
+            let d_in = incoming_tangent(&segs[prev]);
+            let d_out = outgoing_tangent(&segs[i]);
+            let lin = d_in.hypot();
+            let lout = d_out.hypot();
             if lin < 1e-6 || lout < 1e-6 {
                 continue;
             }
-            let avg = din / lin + dout / lout;
+            let avg = d_in / lin + d_out / lout;
             let dir = if avg.hypot() > 1e-9 {
                 avg / avg.hypot()
             } else {
-                dout / lout
+                d_out / lout
             };
 
-            let loc_x = is_local_x_extremum(p_prev, p, p_next);
-            let loc_y = is_local_y_extremum(p_prev, p, p_next);
-            let near_v = dir.x.abs() <= dir.y.abs() * hv_tol_tan;
-            let near_h = dir.y.abs() <= dir.x.abs() * hv_tol_tan;
-
-            let lock = match (loc_x || near_v, loc_y || near_h) {
-                (true, true) => {
-                    if dir.x.abs() <= dir.y.abs() {
-                        ExtremumLock::VerticalX
-                    } else {
-                        ExtremumLock::HorizontalY
-                    }
-                }
-                (true, false) => ExtremumLock::VerticalX,
-                (false, true) => ExtremumLock::HorizontalY,
-                (false, false) => ExtremumLock::None,
-            };
+            let lock = classify_smooth_hv_extremum(p_prev, p, p_next, d_in, d_out);
             locks[i] = lock;
+
+            let c_in = p - p_prev;
+            let c_out = p_next - p;
+            let c_in_len = c_in.hypot().max(1.0);
+            let c_out_len = c_out.hypot().max(1.0);
+            let chord_turn = angle_between_deg(c_in, c_out);
 
             match lock {
                 ExtremumLock::VerticalX => {
-                    let sign = if dir.y >= 0.0 { 1.0 } else { -1.0 };
-                    let len_in = (p.y - segs[prev].h2.y).abs().max(1.0);
-                    let len_out = (segs[i].h1.y - p.y).abs().max(1.0);
+                    let sign = if (c_in.y + c_out.y).abs() >= 1.0 {
+                        (c_in.y + c_out.y).signum()
+                    } else if dir.y >= 0.0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let min_in = (0.18 * c_in.y.abs()).clamp(4.0, 14.0);
+                    let min_out = (0.18 * c_out.y.abs()).clamp(4.0, 14.0);
+                    let len_in = (p.y - segs[prev].h2.y).abs().max(min_in);
+                    let len_out = (segs[i].h1.y - p.y).abs().max(min_out);
                     segs[prev].h2 = Point::new(p.x, p.y - sign * len_in);
                     segs[i].h1 = Point::new(p.x, p.y + sign * len_out);
                 }
                 ExtremumLock::HorizontalY => {
-                    let sign = if dir.x >= 0.0 { 1.0 } else { -1.0 };
-                    let len_in = (p.x - segs[prev].h2.x).abs().max(1.0);
-                    let len_out = (segs[i].h1.x - p.x).abs().max(1.0);
+                    let sign = if (c_in.x + c_out.x).abs() >= 1.0 {
+                        (c_in.x + c_out.x).signum()
+                    } else if dir.x >= 0.0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let min_in = (0.18 * c_in.x.abs()).clamp(4.0, 14.0);
+                    let min_out = (0.18 * c_out.x.abs()).clamp(4.0, 14.0);
+                    let len_in = (p.x - segs[prev].h2.x).abs().max(min_in);
+                    let len_out = (segs[i].h1.x - p.x).abs().max(min_out);
                     segs[prev].h2 = Point::new(p.x - sign * len_in, p.y);
                     segs[i].h1 = Point::new(p.x + sign * len_out, p.y);
                 }
                 ExtremumLock::None => {
-                    segs[prev].h2 = p - dir * lin;
-                    segs[i].h1 = p + dir * lout;
+                    let u_in = c_in / c_in_len;
+                    let u_out = c_out / c_out_len;
+                    let bis = u_in + u_out;
+                    let bis_dir = if bis.hypot() > 1e-6 {
+                        let b = bis / bis.hypot();
+                        if b.dot(dir) >= 0.0 { b } else { -b }
+                    } else {
+                        dir
+                    };
+                    if chord_turn >= 115.0 {
+                        // Tight smooth hairpin valley / pocket cap (e.g. `u` cut-in notch apex,
+                        // `a` upper aperture pocket): use symmetric short handles along the
+                        // perpendicular valley bisector so neither side overshoots or hooks.
+                        let cap_len = (0.12 * c_in_len.min(c_out_len)).clamp(4.0, 7.0);
+                        segs[prev].h2 = p - bis_dir * cap_len;
+                        segs[i].h1 = p + bis_dir * cap_len;
+                    } else if chord_turn >= 70.0 {
+                        // Inner concave L-crotch (e.g. `H` stem-crossbar junction): bisect the
+                        // turn smoothly with bounded fillet handles so vertical stems never bow
+                        // and micro-handles never explode curvature.
+                        let len_in = (0.14 * c_in_len.min(c_out_len)).clamp(5.0, 9.0);
+                        let len_out = (0.16 * c_in_len.min(c_out_len)).clamp(6.0, 11.0);
+                        segs[prev].h2 = p - bis_dir * len_in;
+                        segs[i].h1 = p + bis_dir * len_out;
+                    } else if chord_turn >= 48.0
+                        && (lin > 3.5 * lout.max(1.0) || lout > 3.5 * lin.max(1.0))
+                    {
+                        // Asymmetric T-junction pocket (e.g. `H` outer arch meeting vertical stem
+                        // at `[340, 550]` where `img2bez` emitted `143 u` vs `1.6 u` handles):
+                        // cap the rotated arch handle so it cannot sag below the neighboring handle
+                        // and create a false S-inflection.
+                        let l_min = c_in_len.min(c_out_len);
+                        let cap = (0.32 * l_min).clamp(10.0, 32.0);
+                        let floor_in = (0.16 * l_min).clamp(5.0, 12.0);
+                        let floor_out = (0.16 * l_min).clamp(5.0, 12.0);
+                        segs[prev].h2 = p - dir * lin.clamp(floor_in, cap);
+                        segs[i].h1 = p + dir * lout.clamp(floor_out, cap);
+                    } else {
+                        let floor_in = (0.16 * c_in_len).clamp(4.0, 12.0);
+                        let floor_out = (0.16 * c_out_len).clamp(4.0, 12.0);
+                        segs[prev].h2 = p - dir * lin.max(floor_in);
+                        segs[i].h1 = p + dir * lout.max(floor_out);
+                    }
                 }
             }
         }
@@ -2681,6 +3198,11 @@ fn fair_organic_contours(
                 // Refresh H/V locks if metric alignment turned an unlocked shoulder node into a
                 // local X or Y extremum, keeping G1 and `non_hv_extrema_count == 0` exact.
                 let n = ring.len();
+                let ring_max_y = ring
+                    .iter()
+                    .map(|s| s.p0.y)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let ring_min_y = ring.iter().map(|s| s.p0.y).fold(f64::INFINITY, f64::min);
                 for i in 0..n {
                     if !ring[i].start_smooth || lock_slots[idx][i] != ExtremumLock::None {
                         continue;
@@ -2689,22 +3211,36 @@ fn fair_organic_contours(
                     let p_prev = ring[prev].p0;
                     let p = ring[i].p0;
                     let p_next = ring[i].p3;
-                    let loc_x = is_local_x_extremum(p_prev, p, p_next);
-                    let loc_y = is_local_y_extremum(p_prev, p, p_next);
-                    if loc_y && !loc_x {
+                    let d_in = incoming_tangent(&ring[prev]);
+                    let d_out = outgoing_tangent(&ring[i]);
+                    let monotonic_x = (p.x - p_prev.x) * (p_next.x - p.x) > 1.0;
+                    let on_snapped_bound = monotonic_x
+                        && (((p.y - ring_max_y).abs() < 1e-6
+                            && p.y >= p_prev.y
+                            && p.y >= p_next.y)
+                            || (p.y == 0.0
+                                && (p.y - ring_min_y).abs() < 1e-6
+                                && p.y <= p_prev.y
+                                && p.y <= p_next.y));
+                    let refreshed = if on_snapped_bound {
+                        ExtremumLock::HorizontalY
+                    } else {
+                        classify_smooth_hv_extremum(p_prev, p, p_next, d_in, d_out)
+                    };
+                    if refreshed == ExtremumLock::HorizontalY {
                         lock_slots[idx][i] = ExtremumLock::HorizontalY;
                         let dir_x = (ring[i].h1.x - ring[prev].h2.x).signum();
                         let sign = if dir_x == 0.0 { 1.0 } else { dir_x };
-                        let len_in = (p.x - ring[prev].h2.x).abs().max(1.0);
-                        let len_out = (ring[i].h1.x - p.x).abs().max(1.0);
+                        let len_in = (p.x - ring[prev].h2.x).abs().max(2.0);
+                        let len_out = (ring[i].h1.x - p.x).abs().max(2.0);
                         ring[prev].h2 = Point::new(p.x - sign * len_in, p.y);
                         ring[i].h1 = Point::new(p.x + sign * len_out, p.y);
-                    } else if loc_x && !loc_y {
+                    } else if refreshed == ExtremumLock::VerticalX {
                         lock_slots[idx][i] = ExtremumLock::VerticalX;
                         let dir_y = (ring[i].h1.y - ring[prev].h2.y).signum();
                         let sign = if dir_y == 0.0 { 1.0 } else { dir_y };
-                        let len_in = (p.y - ring[prev].h2.y).abs().max(1.0);
-                        let len_out = (ring[i].h1.y - p.y).abs().max(1.0);
+                        let len_in = (p.y - ring[prev].h2.y).abs().max(2.0);
+                        let len_out = (ring[i].h1.y - p.y).abs().max(2.0);
                         ring[prev].h2 = Point::new(p.x, p.y - sign * len_in);
                         ring[i].h1 = Point::new(p.x, p.y + sign * len_out);
                     }
@@ -2715,17 +3251,13 @@ fn fair_organic_contours(
         }
     }
 
-    // Stage B (per-contour): Tunni balance, 24-pass exact G2 Gauss-Seidel fairing, and handle quantization.
-    let step = if quality.allow_off_grid_handles {
-        0.0625
-    } else {
-        1.0
-    };
+    // Stage B (per-contour): Tunni balance, 24-pass exact G2 Gauss-Seidel fairing, and clean
+    // integer handle quantization (eliminating 4-decimal float clutter while preserving G1/G2).
     contours
         .into_iter()
         .zip(ring_slots)
         .zip(lock_slots)
-        .map(|((contour, ring_opt), locks)| {
+        .map(|((contour, ring_opt), mut locks)| {
             let Some(mut segs) = ring_opt else {
                 return contour;
             };
@@ -2786,9 +3318,15 @@ fn fair_organic_contours(
                 }
                 let chord_a = a.p0.distance(a.p3).max(4.0);
                 let chord_b = b.p0.distance(b.p3).max(4.0);
+                let min_len_a = (4.5_f64).min(0.20 * chord_a).min((b.p0 - a.h2).hypot());
+                let min_len_b = (4.5_f64).min(0.20 * chord_b).min((b.h1 - b.p0).hypot());
                 let len_a = (b.p0 - cand_a.h2).hypot();
                 let len_b = (cand_b.h1 - b.p0).hypot();
-                if len_a < 1.0 || len_b < 1.0 || len_a > 1.35 * chord_a || len_b > 1.35 * chord_b {
+                if len_a < min_len_a
+                    || len_b < min_len_b
+                    || len_a > 1.15 * chord_a
+                    || len_b > 1.15 * chord_b
+                {
                     return None;
                 }
                 if (b.p0 - cand_a.h2).dot(b.p0 - a.h2) <= 0.0
@@ -2799,8 +3337,8 @@ fn fair_organic_contours(
                 let new_k_in = curvature_end(cand_a.p0, cand_a.h1, cand_a.h2, cand_a.p3);
                 let new_k_out = curvature_start(cand_b.p0, cand_b.h1, cand_b.h2, cand_b.p3);
                 if (new_k_in - new_k_out).abs() < old_diff
-                    && max_cubic_deviation(&cand_a, ref_a) <= 6.5
-                    && max_cubic_deviation(&cand_b, ref_b) <= 6.5
+                    && max_cubic_deviation(&cand_a, ref_a) <= 4.5
+                    && max_cubic_deviation(&cand_b, ref_b) <= 4.5
                 {
                     Some((cand_a, cand_b))
                 } else {
@@ -2858,7 +3396,8 @@ fn fair_organic_contours(
                     }
 
                     // Exact closed-form 1D tangent-preserving G2 solver along fixed unit tangent
-                    // `u` (works identically for H/V extremum locks and collinear interior joins!).
+                    // `u` (trying constant-span and single-side targets with damped backtracking
+                    // so shape-constrained bowls still converge cleanly to G2).
                     let v_in = b.p0 - a.h2;
                     let v_out = b.h1 - b.p0;
                     let l_in = v_in.hypot();
@@ -2885,109 +3424,391 @@ fn fair_organic_contours(
                         continue;
                     }
                     let span = l_in + l_out;
-                    let target_l_in = span * r / (r + 1.0);
-                    let target_l_out = span / (r + 1.0);
-                    let new_l_in = 0.75 * target_l_in + 0.25 * l_in;
-                    let new_l_out = 0.75 * target_l_out + 0.25 * l_out;
-                    let new_a2 = b.p0 - u * new_l_in;
-                    let new_b1 = b.p0 + u * new_l_out;
-                    if let Some((ca, cb)) = apply_g2_candidate(
-                        a,
-                        b,
-                        new_a2,
-                        new_b1,
-                        locks[prev],
-                        locks[i],
-                        locks[next],
-                        &pre_fair[prev],
-                        &pre_fair[i],
-                        old_diff,
-                    ) {
+                    let targets = [
+                        (span * r / (r + 1.0), span / (r + 1.0)),
+                        (l_in, l_in / r),
+                        (l_out * r, l_out),
+                    ];
+                    let mut best_pair: Option<(CubicSeg, CubicSeg, f64)> = None;
+                    for (t_in, t_out) in targets {
+                        for alpha in [0.85, 0.50, 0.25] {
+                            let nl_in = alpha * t_in + (1.0 - alpha) * l_in;
+                            let nl_out = alpha * t_out + (1.0 - alpha) * l_out;
+                            if let Some((ca, cb)) = apply_g2_candidate(
+                                a,
+                                b,
+                                b.p0 - u * nl_in,
+                                b.p0 + u * nl_out,
+                                locks[prev],
+                                locks[i],
+                                locks[next],
+                                &pre_fair[prev],
+                                &pre_fair[i],
+                                old_diff,
+                            ) {
+                                let nk_in = curvature_end(ca.p0, ca.h1, ca.h2, ca.p3);
+                                let nk_out = curvature_start(cb.p0, cb.h1, cb.h2, cb.p3);
+                                let diff = (nk_in - nk_out).abs();
+                                if best_pair.is_none_or(|(_, _, bd)| diff < bd) {
+                                    best_pair = Some((ca, cb, diff));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((ca, cb, _)) = best_pair {
                         segs[prev] = ca;
                         segs[i] = cb;
                     }
                 }
             }
 
-            // 6. Quantize off-curve handles (`0.0625` = 1/16 exact dyadic binary float when
-            //    `allow_off_grid_handles` is true, else `1.0` integer) while strictly preserving
-            //    H/V extremum locks, `< 0.45°` G1 collinearity, and `< 4.5%` G2 continuity.
+            // 6. Quantize off-curve handles to clean `1.0` integers (preferring `2.0` even
+            //    integers where G2 continuity holds, and only falling back to `0.5` half-integer
+            //    on `< 6 u` micro-handles when `allow_off_grid_handles` is true and no integer
+            //    pair stays `< 0.45°` G1-collinear).
+            let is_even_i64 = |v: f64| v.fract() == 0.0 && (v as i64) % 2 == 0;
             for i in 0..len {
                 let prev = (i + len - 1) % len;
+                let next = (i + 1) % len;
                 let p = segs[i].p0;
                 if !segs[i].start_smooth {
-                    segs[prev].h2 = quantize_point(segs[prev].h2, step);
-                    segs[i].h1 = quantize_point(segs[i].h1, step);
+                    segs[prev].h2 = quantize_point(segs[prev].h2, 1.0);
+                    segs[i].h1 = quantize_point(segs[i].h1, 1.0);
                     continue;
                 }
+                let ki_ref =
+                    curvature_end(segs[prev].p0, segs[prev].h1, segs[prev].h2, segs[prev].p3);
+                let ko_ref = curvature_start(segs[i].p0, segs[i].h1, segs[i].h2, segs[i].p3);
+                let same_sign_k = ki_ref * ko_ref > 0.0;
                 let g2_jump = |c_in: Point, c_out: Point| -> f64 {
                     let ki = curvature_end(segs[prev].p0, segs[prev].h1, c_in, segs[prev].p3);
                     let ko = curvature_start(segs[i].p0, c_out, segs[i].h2, segs[i].p3);
                     (ki - ko).abs() / ki.abs().max(ko.abs()).max(1e-6)
                 };
+                let orig_in = segs[prev].h2;
+                let orig_out = segs[i].h1;
+                let orig_jump = g2_jump(orig_in, orig_out);
+
                 match locks[i] {
                     ExtremumLock::VerticalX => {
-                        segs[prev].h2 = Point::new(p.x, quantize_scalar(segs[prev].h2.y, step));
-                        segs[i].h1 = Point::new(p.x, quantize_scalar(segs[i].h1.y, step));
+                        let sign_y = (orig_out.y - orig_in.y).signum();
+                        let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
+                        let base_in_y = orig_in.y.round();
+                        let base_out_y = orig_out.y.round();
+                        let mut best_in = Point::new(p.x, base_in_y);
+                        let mut best_out = Point::new(p.x, base_out_y);
+                        let mut best_score = f64::INFINITY;
+                        for dy1 in -7..=7 {
+                            let c_in = Point::new(p.x, base_in_y + f64::from(dy1));
+                            let cand_prev = CubicSeg {
+                                h2: c_in,
+                                ..segs[prev]
+                            };
+                            if (p.y - c_in.y) * sign < 2.0
+                                || !hv_handle_in_bounds(
+                                    segs[prev].p0,
+                                    segs[prev].h1,
+                                    c_in,
+                                    segs[prev].p3,
+                                    locks[prev],
+                                    locks[i],
+                                )
+                                || max_cubic_deviation(&cand_prev, &pre_fair[prev]) > 4.5
+                            {
+                                continue;
+                            }
+                            for dy2 in -7..=7 {
+                                let c_out = Point::new(p.x, base_out_y + f64::from(dy2));
+                                let cand_curr = CubicSeg {
+                                    h1: c_out,
+                                    ..segs[i]
+                                };
+                                if (c_out.y - p.y) * sign < 2.0
+                                    || !hv_handle_in_bounds(
+                                        segs[i].p0,
+                                        c_out,
+                                        segs[i].h2,
+                                        segs[i].p3,
+                                        locks[i],
+                                        locks[next],
+                                    )
+                                    || max_cubic_deviation(&cand_curr, &pre_fair[i]) > 4.5
+                                {
+                                    continue;
+                                }
+                                let j = g2_jump(c_in, c_out);
+                                let disp =
+                                    (c_in.y - orig_in.y).abs() + (c_out.y - orig_out.y).abs();
+                                let g2_miss = if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
+                                let even_bonus = if j <= (orig_jump + 0.015).max(0.045) {
+                                    0.15 * f64::from(u8::from(is_even_i64(c_in.y)))
+                                        + 0.15 * f64::from(u8::from(is_even_i64(c_out.y)))
+                                } else {
+                                    0.0
+                                };
+                                let score = g2_miss + j * 40.0 + disp * 0.30 - even_bonus;
+                                if score < best_score {
+                                    best_score = score;
+                                    best_in = c_in;
+                                    best_out = c_out;
+                                }
+                            }
+                        }
+                        segs[prev].h2 = best_in;
+                        segs[i].h1 = best_out;
                     }
                     ExtremumLock::HorizontalY => {
-                        segs[prev].h2 = Point::new(quantize_scalar(segs[prev].h2.x, step), p.y);
-                        segs[i].h1 = Point::new(quantize_scalar(segs[i].h1.x, step), p.y);
+                        let sign_x = (orig_out.x - orig_in.x).signum();
+                        let sign = if sign_x == 0.0 { 1.0 } else { sign_x };
+                        let base_in_x = orig_in.x.round();
+                        let base_out_x = orig_out.x.round();
+                        let mut best_in = Point::new(base_in_x, p.y);
+                        let mut best_out = Point::new(base_out_x, p.y);
+                        let mut best_score = f64::INFINITY;
+                        for dx1 in -7..=7 {
+                            let c_in = Point::new(base_in_x + f64::from(dx1), p.y);
+                            let cand_prev = CubicSeg {
+                                h2: c_in,
+                                ..segs[prev]
+                            };
+                            if (p.x - c_in.x) * sign < 2.0
+                                || !hv_handle_in_bounds(
+                                    segs[prev].p0,
+                                    segs[prev].h1,
+                                    c_in,
+                                    segs[prev].p3,
+                                    locks[prev],
+                                    locks[i],
+                                )
+                                || max_cubic_deviation(&cand_prev, &pre_fair[prev]) > 4.5
+                            {
+                                continue;
+                            }
+                            for dx2 in -7..=7 {
+                                let c_out = Point::new(base_out_x + f64::from(dx2), p.y);
+                                let cand_curr = CubicSeg {
+                                    h1: c_out,
+                                    ..segs[i]
+                                };
+                                if (c_out.x - p.x) * sign < 2.0
+                                    || !hv_handle_in_bounds(
+                                        segs[i].p0,
+                                        c_out,
+                                        segs[i].h2,
+                                        segs[i].p3,
+                                        locks[i],
+                                        locks[next],
+                                    )
+                                    || max_cubic_deviation(&cand_curr, &pre_fair[i]) > 4.5
+                                {
+                                    continue;
+                                }
+                                let j = g2_jump(c_in, c_out);
+                                let disp =
+                                    (c_in.x - orig_in.x).abs() + (c_out.x - orig_out.x).abs();
+                                let g2_miss = if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
+                                let even_bonus = if j <= (orig_jump + 0.015).max(0.045) {
+                                    0.15 * f64::from(u8::from(is_even_i64(c_in.x)))
+                                        + 0.15 * f64::from(u8::from(is_even_i64(c_out.x)))
+                                } else {
+                                    0.0
+                                };
+                                let score = g2_miss + j * 40.0 + disp * 0.30 - even_bonus;
+                                if score < best_score {
+                                    best_score = score;
+                                    best_in = c_in;
+                                    best_out = c_out;
+                                }
+                            }
+                        }
+                        segs[prev].h2 = best_in;
+                        segs[i].h1 = best_out;
                     }
                     ExtremumLock::None => {
-                        let orig_in = segs[prev].h2;
-                        let orig_out = segs[i].h1;
-                        let orig_jump = g2_jump(orig_in, orig_out);
-                        let q_in = quantize_point(orig_in, step);
-                        let q_out = quantize_point(orig_out, step);
-                        if angle_between_deg(p - q_in, q_out - p) <= 0.40
-                            && g2_jump(q_in, q_out) <= orig_jump.max(0.04)
-                        {
-                            segs[prev].h2 = q_in;
-                            segs[i].h1 = q_out;
-                        } else {
-                            let mut best_in = orig_in;
-                            let mut best_out = orig_out;
-                            let mut best_score = f64::INFINITY;
-                            for dx1 in -2..=2 {
-                                for dy1 in -2..=2 {
+                        let min_in_len = (4.5_f64)
+                            .min(0.20 * segs[prev].p0.distance(p))
+                            .min((p - orig_in).hypot() * 0.9);
+                        let min_out_len = (4.5_f64)
+                            .min(0.20 * p.distance(segs[i].p3))
+                            .min((orig_out - p).hypot() * 0.9);
+                        let search_grid = |grid_step: f64| -> Option<(Point, Point)> {
+                            let q_in = quantize_point(orig_in, grid_step);
+                            let q_out = quantize_point(orig_out, grid_step);
+                            let mut best: Option<(Point, Point, f64)> = None;
+                            for dx1 in -3..=3 {
+                                for dy1 in -3..=3 {
                                     let c_in = Point::new(
-                                        q_in.x + f64::from(dx1) * step,
-                                        q_in.y + f64::from(dy1) * step,
+                                        q_in.x + f64::from(dx1) * grid_step,
+                                        q_in.y + f64::from(dy1) * grid_step,
                                     );
-                                    if (p - c_in).hypot() < 0.5 {
+                                    if (p - c_in).hypot() < min_in_len
+                                        || (p - c_in).dot(p - orig_in) <= 0.0
+                                        || !hv_handle_in_bounds(
+                                            segs[prev].p0,
+                                            segs[prev].h1,
+                                            c_in,
+                                            segs[prev].p3,
+                                            locks[prev],
+                                            locks[i],
+                                        )
+                                    {
                                         continue;
                                     }
-                                    for dx2 in -2..=2 {
-                                        for dy2 in -2..=2 {
+                                    for dx2 in -3..=3 {
+                                        for dy2 in -3..=3 {
                                             let c_out = Point::new(
-                                                q_out.x + f64::from(dx2) * step,
-                                                q_out.y + f64::from(dy2) * step,
+                                                q_out.x + f64::from(dx2) * grid_step,
+                                                q_out.y + f64::from(dy2) * grid_step,
                                             );
-                                            if (c_out - p).hypot() < 0.5 {
+                                            if (c_out - p).hypot() < min_out_len
+                                                || (c_out - p).dot(orig_out - p) <= 0.0
+                                            {
                                                 continue;
                                             }
                                             let a = angle_between_deg(p - c_in, c_out - p);
                                             if a > 0.45 {
                                                 continue;
                                             }
+                                            if !hv_handle_in_bounds(
+                                                segs[i].p0,
+                                                c_out,
+                                                segs[i].h2,
+                                                segs[i].p3,
+                                                locks[i],
+                                                locks[next],
+                                            ) {
+                                                continue;
+                                            }
                                             let j = g2_jump(c_in, c_out);
+                                            let g2_miss =
+                                                if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
                                             let disp =
                                                 c_in.distance(orig_in) + c_out.distance(orig_out);
-                                            let score = j * 40.0 + a * 10.0 + disp;
-                                            if score < best_score {
-                                                best_score = score;
-                                                best_in = c_in;
-                                                best_out = c_out;
+                                            let even_bonus = if grid_step == 1.0
+                                                && j <= (orig_jump + 0.015).max(0.045)
+                                            {
+                                                0.08 * f64::from(
+                                                    u8::from(is_even_i64(c_in.x))
+                                                        + u8::from(is_even_i64(c_in.y))
+                                                        + u8::from(is_even_i64(c_out.x))
+                                                        + u8::from(is_even_i64(c_out.y)),
+                                                )
+                                            } else {
+                                                0.0
+                                            };
+                                            let score = g2_miss + j * 35.0 + a * 12.0 + disp * 0.30
+                                                - even_bonus;
+                                            if best.is_none_or(|(_, _, bs)| score < bs) {
+                                                best = Some((c_in, c_out, score));
                                             }
                                         }
                                     }
                                 }
                             }
-                            segs[prev].h2 = best_in;
-                            segs[i].h1 = best_out;
+                            best.map(|(ci, co, _)| (ci, co))
+                        };
+
+                        if let Some((ci, co)) = search_grid(1.0) {
+                            segs[prev].h2 = ci;
+                            segs[i].h1 = co;
+                        } else if quality.allow_off_grid_handles
+                            && let Some((ci, co)) = search_grid(0.5)
+                        {
+                            segs[prev].h2 = ci;
+                            segs[i].h1 = co;
+                        } else {
+                            // Exact collinear symmetric integer fallback along `orig_out - orig_in`.
+                            let mid_v = 0.5 * ((p - orig_in) + (orig_out - p));
+                            let iv = kurbo::Vec2::new(mid_v.x.round(), mid_v.y.round());
+                            if iv.hypot() >= 1.0 {
+                                segs[prev].h2 = p - iv;
+                                segs[i].h1 = p + iv;
+                            } else {
+                                segs[prev].h2 = quantize_point(orig_in, 1.0);
+                                segs[i].h1 = quantize_point(orig_out, 1.0);
+                            }
                         }
                     }
+                }
+            }
+
+            // Final H/V consistency pass: if integer handle quantization shifted an unlocked
+            // node's tangent within `classify_smooth_hv_extremum`'s H/V lock cone, snap its
+            // handles onto the H/V line so `non_hv_extrema_count` is guaranteed `0`.
+            for i in 0..len {
+                if !segs[i].start_smooth || locks[i] != ExtremumLock::None {
+                    continue;
+                }
+                let prev = (i + len - 1) % len;
+                let next = (i + 1) % len;
+                let p = segs[i].p0;
+                let d_in = incoming_tangent(&segs[prev]);
+                let d_out = outgoing_tangent(&segs[i]);
+                match classify_smooth_hv_extremum(segs[prev].p0, p, segs[i].p3, d_in, d_out) {
+                    ExtremumLock::VerticalX => {
+                        let sign_y = (segs[i].h1.y - segs[prev].h2.y).signum();
+                        let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
+                        let c_in = Point::new(
+                            p.x,
+                            p.y - sign * (p.y - segs[prev].h2.y).abs().round().max(2.0),
+                        );
+                        let c_out = Point::new(
+                            p.x,
+                            p.y + sign * (segs[i].h1.y - p.y).abs().round().max(2.0),
+                        );
+                        if hv_handle_in_bounds(
+                            segs[prev].p0,
+                            segs[prev].h1,
+                            c_in,
+                            p,
+                            locks[prev],
+                            ExtremumLock::VerticalX,
+                        ) && hv_handle_in_bounds(
+                            p,
+                            c_out,
+                            segs[i].h2,
+                            segs[i].p3,
+                            ExtremumLock::VerticalX,
+                            locks[next],
+                        ) {
+                            locks[i] = ExtremumLock::VerticalX;
+                            segs[prev].h2 = c_in;
+                            segs[i].h1 = c_out;
+                        }
+                    }
+                    ExtremumLock::HorizontalY => {
+                        let sign_x = (segs[i].h1.x - segs[prev].h2.x).signum();
+                        let sign = if sign_x == 0.0 { 1.0 } else { sign_x };
+                        let c_in = Point::new(
+                            p.x - sign * (p.x - segs[prev].h2.x).abs().round().max(2.0),
+                            p.y,
+                        );
+                        let c_out = Point::new(
+                            p.x + sign * (segs[i].h1.x - p.x).abs().round().max(2.0),
+                            p.y,
+                        );
+                        if hv_handle_in_bounds(
+                            segs[prev].p0,
+                            segs[prev].h1,
+                            c_in,
+                            p,
+                            locks[prev],
+                            ExtremumLock::HorizontalY,
+                        ) && hv_handle_in_bounds(
+                            p,
+                            c_out,
+                            segs[i].h2,
+                            segs[i].p3,
+                            ExtremumLock::HorizontalY,
+                            locks[next],
+                        ) {
+                            locks[i] = ExtremumLock::HorizontalY;
+                            segs[prev].h2 = c_in;
+                            segs[i].h1 = c_out;
+                        }
+                    }
+                    ExtremumLock::None => {}
                 }
             }
 
@@ -3038,10 +3859,10 @@ pub fn audit_drawing_contours(contours: &[DrawingContour]) -> CurveAuditReport {
                 continue;
             }
 
-            let din = incoming_tangent(a);
-            let dout = outgoing_tangent(b);
+            let d_in = incoming_tangent(a);
+            let d_out = outgoing_tangent(b);
             // Match `analysis::curve::G1_ANGLE_TOL` (0.009 rad ≈ 0.5156°).
-            if angle_between_deg(din, dout) > 0.515 {
+            if angle_between_deg(d_in, d_out) > 0.515 {
                 report.kink_count += 1;
             }
 
@@ -3063,26 +3884,18 @@ pub fn audit_drawing_contours(contours: &[DrawingContour]) -> CurveAuditReport {
             }
 
             let p = b.p0;
-            let loc_x = is_local_x_extremum(a.p0, p, b.p3);
-            let loc_y = is_local_y_extremum(a.p0, p, b.p3);
-            if loc_x && !loc_y {
-                if (a.h2.x - p.x).abs() > 0.5 || (b.h1.x - p.x).abs() > 0.5 {
-                    report.non_hv_extrema_count += 1;
+            match classify_smooth_hv_extremum(a.p0, p, b.p3, d_in, d_out) {
+                ExtremumLock::VerticalX => {
+                    if (a.h2.x - p.x).abs() > 0.5 || (b.h1.x - p.x).abs() > 0.5 {
+                        report.non_hv_extrema_count += 1;
+                    }
                 }
-            } else if loc_y && !loc_x {
-                if (a.h2.y - p.y).abs() > 0.5 || (b.h1.y - p.y).abs() > 0.5 {
-                    report.non_hv_extrema_count += 1;
+                ExtremumLock::HorizontalY => {
+                    if (a.h2.y - p.y).abs() > 0.5 || (b.h1.y - p.y).abs() > 0.5 {
+                        report.non_hv_extrema_count += 1;
+                    }
                 }
-            } else if loc_x && loc_y {
-                let avg = din + dout;
-                let non_hv = if avg.x.abs() <= avg.y.abs() {
-                    (a.h2.x - p.x).abs() > 0.5 || (b.h1.x - p.x).abs() > 0.5
-                } else {
-                    (a.h2.y - p.y).abs() > 0.5 || (b.h1.y - p.y).abs() > 0.5
-                };
-                if non_hv {
-                    report.non_hv_extrema_count += 1;
-                }
+                ExtremumLock::None => {}
             }
         }
     }
@@ -3090,16 +3903,35 @@ pub fn audit_drawing_contours(contours: &[DrawingContour]) -> CurveAuditReport {
     report
 }
 
+#[derive(Clone, Copy, Debug)]
+struct HorizontalRegistration {
+    raw_left_fu: f64,
+    raw_width_fu: f64,
+    restored_left_in_crop_px: f64,
+    restored_width_px: f64,
+}
+
 /// Trace a pre-cropped grayscale subimage with optional valley recovery and organic G2 fairing.
 ///
-/// Returned `calibration` stays in the original `sub` pixel coordinate system (matching
-/// `cell_bounds_px`) unless `sub` had to be downsampled to fit `img2bez` limits.
+/// Returned `calibration` always stays in the original `sub` pixel coordinate system (matching
+/// `cell_bounds_px`), even when `sub` is downsampled or upscaled internally for `img2bez`.
 fn trace_cropped_subimage(
+    sub: image::GrayImage,
+    calibration: TraceCalibration,
+    profile: TraceProfile,
+    invert: bool,
+    quality: TraceQualityOptions,
+) -> Result<(Vec<DrawingContour>, TraceCalibration), String> {
+    trace_cropped_subimage_registered(sub, calibration, profile, invert, quality, None)
+}
+
+fn trace_cropped_subimage_registered(
     mut sub: image::GrayImage,
     mut calibration: TraceCalibration,
     profile: TraceProfile,
     invert: bool,
     quality: TraceQualityOptions,
+    x_reg: Option<HorizontalRegistration>,
 ) -> Result<(Vec<DrawingContour>, TraceCalibration), String> {
     use img2bez::PointKind;
     use img2bez::image::imageops;
@@ -3108,8 +3940,11 @@ fn trace_cropped_subimage(
     if cw == 0 || ch == 0 {
         return Err("empty trace crop region".into());
     }
+    let returned_calibration = calibration;
+    let orig_fupp = calibration.font_units_per_pixel;
     let max_edge = cw.max(ch);
     let pixels = u64::from(cw) * u64::from(ch);
+    let mut downsample_x_correction = 1.0_f64;
     if max_edge > MAX_TRACE_IMAGE_EDGE || pixels > MAX_TRACE_IMAGE_PIXELS {
         let edge_scale = f64::from(MAX_TRACE_IMAGE_EDGE) / f64::from(max_edge);
         let pixel_scale = (MAX_TRACE_IMAGE_PIXELS as f64 / pixels as f64).sqrt();
@@ -3117,12 +3952,12 @@ fn trace_cropped_subimage(
         let new_w = ((f64::from(cw) * scale).floor() as u32).clamp(1, MAX_TRACE_IMAGE_EDGE);
         let new_h = ((f64::from(ch) * scale).floor() as u32).clamp(1, MAX_TRACE_IMAGE_EDGE);
         let actual_scale_y = f64::from(new_h) / f64::from(ch);
+        downsample_x_correction = (f64::from(cw) * actual_scale_y) / f64::from(new_w);
         sub = imageops::resize(&sub, new_w, new_h, imageops::FilterType::Triangle);
         calibration.font_units_per_pixel /= actual_scale_y;
         calibration.pixel_baseline_y *= actual_scale_y;
     }
 
-    let returned_calibration = calibration;
     let mut upscale_factor = 1_u32;
     if quality.recover_valleys {
         let (deconvolved, scale) = recover_ink_bled_valleys(sub, &mut calibration);
@@ -3168,46 +4003,62 @@ fn trace_cropped_subimage(
     let factor = calibration.font_units_per_pixel * f64::from(height) / TRACE_EM_HEIGHT;
     let vertical_offset = calibration.font_baseline_y
         + calibration.font_units_per_pixel * (calibration.pixel_baseline_y - f64::from(height));
-    let placed = outline
-        .scaled(factor)
-        .translated(calibration.font_x_at_left, vertical_offset);
+    let scaled = outline.scaled(factor);
     let run_fairing = matches!(quality.mode, TraceModeChoice::Organic)
         || (matches!(quality.mode, TraceModeChoice::SmoothG2) && quality.allow_off_grid_handles);
     let round_immediately = !run_fairing;
-    let mut contours = placed
+    let map_x = |raw_x: f64| -> f64 {
+        let corrected = raw_x * downsample_x_correction;
+        if let Some(reg) = x_reg {
+            let px_in_orig_crop = corrected / orig_fupp.max(1e-9);
+            reg.raw_left_fu
+                + (px_in_orig_crop - reg.restored_left_in_crop_px)
+                    * (reg.raw_width_fu / reg.restored_width_px.max(1e-6))
+        } else {
+            calibration.font_x_at_left + corrected
+        }
+    };
+    let mut contours = scaled
         .contours
         .into_iter()
         .map(|contour| DrawingContour {
             points: contour
                 .points
                 .into_iter()
-                .map(|point| DrawingPoint {
-                    x: if round_immediately {
-                        point.x.round()
-                    } else {
-                        point.x
-                    },
-                    y: if round_immediately {
-                        point.y.round()
-                    } else {
-                        point.y
-                    },
-                    kind: match point.kind {
-                        PointKind::Move => DrawingPointType::Move,
-                        PointKind::Line => DrawingPointType::Line,
-                        PointKind::Curve => DrawingPointType::Curve,
-                        PointKind::QCurve => DrawingPointType::Qcurve,
-                        PointKind::OffCurve => DrawingPointType::Offcurve,
-                    },
-                    smooth: point.smooth,
+                .map(|point| {
+                    let px = map_x(point.x);
+                    let py = point.y + vertical_offset;
+                    DrawingPoint {
+                        x: if round_immediately { px.round() } else { px },
+                        y: if round_immediately { py.round() } else { py },
+                        kind: match point.kind {
+                            PointKind::Move => DrawingPointType::Move,
+                            PointKind::Line => DrawingPointType::Line,
+                            PointKind::Curve => DrawingPointType::Curve,
+                            PointKind::QCurve => DrawingPointType::Qcurve,
+                            PointKind::OffCurve => DrawingPointType::Offcurve,
+                        },
+                        smooth: point.smooth,
+                    }
                 })
                 .collect(),
         })
         .collect::<Vec<_>>();
 
+    // Drop invalid `< 2`-on-curve degenerate dots emitted by raw bitmap tracing across all modes.
+    contours.retain(|contour| {
+        contour
+            .points
+            .iter()
+            .filter(|p| p.kind != DrawingPointType::Offcurve)
+            .count()
+            >= 2
+    });
+
     if run_fairing {
         contours = fair_organic_contours(contours, quality);
-        // Drop degenerate zero-area or sub-12-fu micro-speckle contours when larger ink exists.
+        // Drop degenerate zero-area or 1-pixel anti-aliasing pinhole/sliver contours when real
+        // glyph contours exist (`&&` on on-curve width and height so `1.3 x 8 u` pinholes drop).
         if contours.len() > 1 {
             let kept: Vec<DrawingContour> = contours
                 .iter()
@@ -3219,12 +4070,14 @@ fn trace_cropped_subimage(
                         f64::NEG_INFINITY,
                     );
                     for p in &contour.points {
-                        x0 = x0.min(p.x);
-                        y0 = y0.min(p.y);
-                        x1 = x1.max(p.x);
-                        y1 = y1.max(p.y);
+                        if p.kind != DrawingPointType::Offcurve {
+                            x0 = x0.min(p.x);
+                            y0 = y0.min(p.y);
+                            x1 = x1.max(p.x);
+                            y1 = y1.max(p.y);
+                        }
                     }
-                    (x1 - x0) >= 12.0 || (y1 - y0) >= 12.0
+                    (x1 - x0) >= 9.0 && (y1 - y0) >= 9.0 && ((x1 - x0).max(y1 - y0) >= 14.0)
                 })
                 .cloned()
                 .collect();
@@ -3257,12 +4110,22 @@ fn trace_cropped_cell(
 }
 
 fn contours_x_bounds(contours: &[DrawingContour]) -> Option<(f64, f64)> {
+    use kurbo::{CubicBez, Shape as _};
+
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     for contour in contours {
-        for point in &contour.points {
-            min_x = min_x.min(point.x);
-            max_x = max_x.max(point.x);
+        if let Some(segs) = contour_to_cubic_ring(contour) {
+            for seg in &segs {
+                let bb = CubicBez::new(seg.p0, seg.h1, seg.h2, seg.p3).bounding_box();
+                min_x = min_x.min(bb.x0);
+                max_x = max_x.max(bb.x1);
+            }
+        } else {
+            for point in &contour.points {
+                min_x = min_x.min(point.x);
+                max_x = max_x.max(point.x);
+            }
         }
     }
     (min_x.is_finite() && max_x.is_finite()).then_some((min_x, max_x))
@@ -3292,13 +4155,17 @@ fn finalize_traced_draft(
 ) -> TracedGlyphDraft {
     let width = if let Some((min_x, max_x)) = contours_x_bounds(&contours) {
         let dx = if allow_off_grid_handles {
-            (lsb - min_x).round()
+            if lsb.fract() == 0.0 && (lsb as i64) % 2 == 0 {
+                ((lsb - min_x) / 2.0).round() * 2.0
+            } else {
+                (lsb - min_x).round()
+            }
         } else {
             lsb - min_x
         };
         shift_contours_x(&mut contours, dx, allow_off_grid_handles);
         calibration.font_x_at_left += dx;
-        ((max_x - min_x) + lsb + rsb).round().max(1.0)
+        (max_x + dx + rsb).round().max(1.0)
     } else {
         (lsb + rsb).round().max(1.0)
     };
@@ -3348,12 +4215,13 @@ pub fn trace_single_glyph_draft_with_quality(
     let ch = (bbox[1] + bbox[3] + pad).min(gray.height()) - cy;
     let fupp = band_height / f64::from(bbox[3]);
     let ink_bottom_in_crop = f64::from((bbox[1] + bbox[3]) - cy);
-    let pixel_baseline_y = ink_bottom_in_crop + options.band_bottom / fupp;
+    let target_px_y = ink_bottom_in_crop + options.band_bottom / fupp;
+    let (pixel_baseline_y, font_baseline_y) = calibrated_vertical_placement(target_px_y, ch, fupp);
     let calibration = TraceCalibration {
         font_units_per_pixel: fupp,
-        pixel_baseline_y: pixel_baseline_y.clamp(0.0, f64::from(ch)),
+        pixel_baseline_y,
         font_x_at_left: options.lsb - f64::from(bbox[0] - cx) * fupp,
-        font_baseline_y: 0.0,
+        font_baseline_y,
     };
     let (contours, calibration) = trace_cropped_cell(
         &gray,
@@ -3425,11 +4293,13 @@ pub fn trace_calibrated_strip_draft_with_quality(
     let cw = right_edge.saturating_sub(cx);
     let ch = bottom_edge.saturating_sub(cy);
 
+    let (pixel_baseline_y, font_baseline_y) =
+        calibrated_vertical_placement(strip_baseline_y - f64::from(cy), ch, fupp);
     let calibration = TraceCalibration {
         font_units_per_pixel: fupp,
-        pixel_baseline_y: (strip_baseline_y - f64::from(cy)).clamp(0.0, f64::from(ch)),
+        pixel_baseline_y,
         font_x_at_left: options.lsb - f64::from(target_box[0].saturating_sub(cx)) * fupp,
-        font_baseline_y: 0.0,
+        font_baseline_y,
     };
     let (contours, calibration) = trace_cropped_cell(
         &gray,
@@ -3543,11 +4413,13 @@ pub fn trace_contact_sheet_drafts_with_quality(
                 spec.row, spec.col, spec.glyph
             ));
         };
+        let (pixel_baseline_y, font_baseline_y) =
+            calibrated_vertical_placement(rel_baseline_y, rect[3], fupp);
         let calibration = TraceCalibration {
             font_units_per_pixel: fupp,
-            pixel_baseline_y: rel_baseline_y.clamp(0.0, f64::from(rect[3])),
+            pixel_baseline_y,
             font_x_at_left: spec.lsb - f64::from(bbox[0].saturating_sub(rect[0])) * fupp,
-            font_baseline_y: 0.0,
+            font_baseline_y,
         };
         let (contours, calibration) = trace_cropped_cell(
             &gray,
@@ -3616,23 +4488,30 @@ pub fn trace_specimen_crop_draft(
         .ok_or_else(|| format!("specimen crop for '{glyph}' contains no ink"))?;
 
     let rel_baseline_y = options.pixel_baseline_y_in_sheet - f64::from(cy);
+    let (pixel_baseline_y, font_baseline_y) =
+        calibrated_vertical_placement(rel_baseline_y, ch, fupp);
     let specimen_calibration = TraceCalibration {
         font_units_per_pixel: fupp,
-        pixel_baseline_y: rel_baseline_y.clamp(0.0, f64::from(ch)),
+        pixel_baseline_y,
         font_x_at_left: options.lsb - f64::from(bbox[0]) * fupp,
-        font_baseline_y: 0.0,
+        font_baseline_y,
     };
 
     if let Some(restored_bytes) = options.restored_image_bytes.as_deref() {
-        // Derive exact target font-unit vertical bounds `[raw_min_y, raw_max_y]` from the
-        // calibrated specimen crop's 50%-coverage (`luma = 128`) sub-pixel edge so blurry
-        // anti-aliased gray halos do not inflate glyph height.
+        // Derive exact target font-unit 2D bounds `[raw_left_fu..raw_right_fu, raw_min_y..raw_max_y]`
+        // from the calibrated specimen crop's 50%-coverage (`luma = 128`) sub-pixel edges so blurry
+        // anti-aliased gray halos do not inflate height or shift horizontal alignment.
         let (raw_top_px, raw_bot_px) =
             subpixel_50pct_y_bounds(&sub, [0, 0, cw, ch], options.invert)
                 .unwrap_or((f64::from(bbox[1]), f64::from(bbox[1] + bbox[3])));
+        let (raw_left_px, raw_right_px) =
+            subpixel_50pct_x_bounds(&sub, [0, 0, cw, ch], options.invert)
+                .unwrap_or((f64::from(bbox[0]), f64::from(bbox[0] + bbox[2])));
         let raw_max_y = (rel_baseline_y - raw_top_px) * fupp;
         let raw_min_y = (rel_baseline_y - raw_bot_px) * fupp;
         let raw_height_fu = (raw_max_y - raw_min_y).max(1.0);
+        let raw_left_fu = specimen_calibration.font_x_at_left + raw_left_px * fupp;
+        let raw_width_fu = ((raw_right_px - raw_left_px) * fupp).max(1.0);
 
         let mut restored_gray = decode_ink_gray(
             restored_bytes,
@@ -3652,6 +4531,12 @@ pub fn trace_specimen_crop_draft(
             options.invert,
         )
         .unwrap_or((f64::from(rbbox[1]), f64::from(rbbox[1] + rbbox[3])));
+        let (r_left_px, r_right_px) = subpixel_50pct_x_bounds(
+            &restored_gray,
+            [0, 0, restored_gray.width(), restored_gray.height()],
+            options.invert,
+        )
+        .unwrap_or((f64::from(rbbox[0]), f64::from(rbbox[0] + rbbox[2])));
 
         let pad = 12_u32;
         let rcx = rbbox[0].saturating_sub(pad);
@@ -3661,23 +4546,32 @@ pub fn trace_specimen_crop_draft(
         let rsub = imageops::crop_imm(&restored_gray, rcx, rcy, rcw, rch).to_image();
 
         let restored_subpixel_h = (r_bot_px - r_top_px).max(1.0);
-        let rfupp = raw_height_fu / restored_subpixel_h;
+        let restored_subpixel_w = (r_right_px - r_left_px).max(1.0);
+        let rfupp_y = raw_height_fu / restored_subpixel_h;
         let rink_bot_in_crop = r_bot_px - f64::from(rcy);
-        let rpixel_baseline_y = (rink_bot_in_crop + raw_min_y / rfupp).clamp(0.0, f64::from(rch));
+        let (rpixel_baseline_y, rfont_baseline_y) =
+            calibrated_vertical_placement(rink_bot_in_crop + raw_min_y / rfupp_y, rch, rfupp_y);
         let rcal = TraceCalibration {
-            font_units_per_pixel: rfupp,
+            font_units_per_pixel: rfupp_y,
             pixel_baseline_y: rpixel_baseline_y,
-            font_x_at_left: options.lsb - f64::from(rbbox[0] - rcx) * rfupp,
-            font_baseline_y: 0.0,
+            font_x_at_left: options.lsb - f64::from(rbbox[0] - rcx) * rfupp_y,
+            font_baseline_y: rfont_baseline_y,
+        };
+        let x_reg = HorizontalRegistration {
+            raw_left_fu,
+            raw_width_fu,
+            restored_left_in_crop_px: r_left_px - f64::from(rcx),
+            restored_width_px: restored_subpixel_w,
         };
         let mut restored_quality = options.quality;
         restored_quality.recover_valleys = false;
-        let (contours, _) = trace_cropped_subimage(
+        let (contours, _) = trace_cropped_subimage_registered(
             rsub,
             rcal,
             TraceProfile::Clean,
             options.invert,
             restored_quality,
+            Some(x_reg),
         )?;
         return Ok(finalize_traced_draft(
             glyph,
@@ -3690,13 +4584,53 @@ pub fn trace_specimen_crop_draft(
         ));
     }
 
-    let (contours, calibration) = trace_cropped_subimage(
+    let (mut contours, calibration) = trace_cropped_subimage(
         sub,
         specimen_calibration,
         options.profile,
         options.invert,
         options.quality,
     )?;
+    // Prune tiny unmasked neighbor-glyph fragments clipped against the left/right crop border.
+    if contours.len() > 1 {
+        let crop_left = calibration.font_x_at_left;
+        let crop_right = crop_left + f64::from(cw) * fupp;
+        let border_tol = (2.0 * fupp).max(12.0);
+        let bbox_of = |c: &DrawingContour| -> (f64, f64, f64) {
+            let (mut x0, mut y0, mut x1, mut y1) = (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for p in &c.points {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+            (x0, x1, ((x1 - x0).max(0.0)) * ((y1 - y0).max(0.0)))
+        };
+        let max_area = contours
+            .iter()
+            .map(|c| bbox_of(c).2)
+            .fold(0.0_f64, f64::max);
+        if max_area > 0.0 {
+            let kept: Vec<DrawingContour> = contours
+                .iter()
+                .filter(|c| {
+                    let (x0, x1, area) = bbox_of(c);
+                    let touches_side_border =
+                        x0 <= crop_left + border_tol || x1 >= crop_right - border_tol;
+                    !(touches_side_border && area < 0.08 * max_area)
+                })
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                contours = kept;
+            }
+        }
+    }
     Ok(finalize_traced_draft(
         glyph,
         contours,
@@ -4113,5 +5047,280 @@ mod draft_tests {
             o_min_y <= -6.0,
             "expected round bowl to preserve bottom optical overshoot (<-6), got {o_min_y}"
         );
+    }
+
+    #[test]
+    fn raised_glyph_crop_preserves_out_of_crop_baseline_offset() {
+        // Hyphen crop (48x24 px at 10 fu/px = 480x240 fu) where ink sits at rows 6..16
+        // and the sheet baseline is at sheet y = 56 while the crop starts at sheet y = 10
+        // (`rel_baseline_y = 46.0 > ch = 24.0`).
+        // Ink rows 6..16 lie 40..30 px above the baseline => font y = 300..400 fu (NOT y = 0!).
+        let mut sheet = image::GrayImage::from_pixel(80, 70, image::Luma([255_u8]));
+        for y in 16..26_u32 {
+            for x in 20..52_u32 {
+                sheet.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut bytes = Vec::new();
+        sheet
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .expect("encode hyphen sheet");
+
+        let draft = trace_specimen_crop_draft(
+            &bytes,
+            "hyphen",
+            &SpecimenCropOptions {
+                crop_px: [12, 10, 48, 24],
+                pixel_baseline_y_in_sheet: 56.0,
+                px_per_upm: 0.1,
+                ..Default::default()
+            },
+        )
+        .expect("trace raised hyphen");
+        let (min_y, max_y) = y_bounds(&draft.contours);
+        assert!(
+            (min_y - 300.0).abs() <= 20.0 && (max_y - 400.0).abs() <= 20.0,
+            "expected raised hyphen near y=300..400, got {min_y}..{max_y}"
+        );
+        // Verify `layer_image_transform` places the 48x24 crop's ink rows (8..18 from crop bottom)
+        // at the exact same font y (300..400).
+        let xform = draft.layer_image_transform();
+        let img_ink_bot = xform * kurbo::Point::new(0.0, 8.0);
+        let img_ink_top = xform * kurbo::Point::new(0.0, 18.0);
+        assert!(
+            (img_ink_bot.y - 300.0).abs() <= 1.0 && (img_ink_top.y - 400.0).abs() <= 1.0,
+            "expected underlay ink y=300..400, got {}..{}",
+            img_ink_bot.y,
+            img_ink_top.y
+        );
+
+        // Single-glyph mode with `band_bottom = 260, band_top = 340` must also stay raised.
+        let single = trace_single_glyph_draft_with_quality(
+            &bytes,
+            "hyphen",
+            &SingleTraceOptions {
+                band_bottom: 260.0,
+                band_top: 340.0,
+                ..Default::default()
+            },
+            TraceQualityOptions::default(),
+        )
+        .expect("trace single raised hyphen");
+        let (s_min_y, s_max_y) = y_bounds(&single.contours);
+        assert!(
+            (s_min_y - 260.0).abs() <= 20.0 && (s_max_y - 340.0).abs() <= 20.0,
+            "expected single raised hyphen near y=260..340, got {s_min_y}..{s_max_y}"
+        );
+    }
+
+    #[test]
+    fn oversized_crop_downsampling_preserves_original_layer_image_transform() {
+        // 800x800 crop (`640,000 > MAX_TRACE_IMAGE_PIXELS = 262,144`) at 1.0 fu/px, baseline y=680.
+        // Ink fills x=200..600, y=160..680 => height 520 fu (y=0..520), width 400 fu.
+        let mut big = image::GrayImage::from_pixel(800, 800, image::Luma([255_u8]));
+        for y in 160..680_u32 {
+            for x in 200..600_u32 {
+                big.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut bytes = Vec::new();
+        big.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .expect("encode 800x800 png");
+
+        let mut quality = TraceQualityOptions::specimen_default();
+        quality.snap_to_metrics = false;
+        let draft = trace_specimen_crop_draft(
+            &bytes,
+            "H",
+            &SpecimenCropOptions {
+                crop_px: [0, 0, 800, 800],
+                pixel_baseline_y_in_sheet: 680.0,
+                px_per_upm: 1.0,
+                lsb: 64.0,
+                rsb: 64.0,
+                quality,
+                ..Default::default()
+            },
+        )
+        .expect("trace 800x800 crop");
+
+        // Returned calibration must still describe the undownsampled 800x800 crop (`1.0 fu/px`),
+        // NOT the ~2x downsampled ~512x512 internal bitmap!
+        assert!(
+            (draft.calibration.font_units_per_pixel - 1.0).abs() < 1e-6,
+            "expected undownsampled fupp=1.0, got {}",
+            draft.calibration.font_units_per_pixel
+        );
+        let (min_x, max_x) = contours_x_bounds(&draft.contours).expect("x bounds");
+        let (min_y, max_y) = y_bounds(&draft.contours);
+        let xform = draft.layer_image_transform();
+        // In LayerImage space (origin at bottom-left of 800x800, y up), ink spans x=200..600,
+        // y=(800-680)..(800-160) = 120..640.
+        let img_bl = xform * kurbo::Point::new(200.0, 120.0);
+        let img_tr = xform * kurbo::Point::new(600.0, 640.0);
+        assert!(
+            (img_bl.x - min_x).abs() <= 10.0 && (img_tr.x - max_x).abs() <= 10.0,
+            "expected 800x800 underlay x ({}..{}) to match outline ({min_x}..{max_x})",
+            img_bl.x,
+            img_tr.x
+        );
+        assert!(
+            (img_bl.y - min_y).abs() <= 10.0 && (img_tr.y - max_y).abs() <= 10.0,
+            "expected 800x800 underlay y ({}..{}) to match outline ({min_y}..{max_y})",
+            img_bl.y,
+            img_tr.y
+        );
+    }
+
+    #[test]
+    fn restored_master_registers_both_horizontal_and_vertical_50pct_bounds() {
+        // Raw crop (100x100 at 8 fu/px): ink x=20..60 (width 320 fu), y=25..85 (height 480 fu).
+        let mut raw = image::GrayImage::from_pixel(100, 100, image::Luma([255_u8]));
+        for y in 25..85_u32 {
+            for x in 20..60_u32 {
+                raw.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut raw_bytes = Vec::new();
+        raw.write_to(&mut Cursor::new(&mut raw_bytes), ImageFormat::Png)
+            .expect("encode raw");
+
+        // Restored master (400x400) deliberately stretched +15% wider in aspect ratio
+        // (`w = 184 px, h = 240 px` instead of `160 x 240 px`) and shifted horizontally.
+        let mut restored = image::GrayImage::from_pixel(400, 400, image::Luma([255_u8]));
+        for y in 80..320_u32 {
+            for x in 130..314_u32 {
+                restored.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut restored_bytes = Vec::new();
+        restored
+            .write_to(&mut Cursor::new(&mut restored_bytes), ImageFormat::Png)
+            .expect("encode restored");
+
+        let mut quality = TraceQualityOptions::specimen_default();
+        quality.snap_to_metrics = false;
+        let draft = trace_specimen_crop_draft(
+            &raw_bytes,
+            "n",
+            &SpecimenCropOptions {
+                crop_px: [0, 0, 100, 100],
+                pixel_baseline_y_in_sheet: 85.0,
+                px_per_upm: 0.125,
+                lsb: 64.0,
+                rsb: 64.0,
+                quality,
+                restored_image_bytes: Some(restored_bytes),
+                ..Default::default()
+            },
+        )
+        .expect("trace 2D-registered restored master");
+
+        let (min_x, max_x) = contours_x_bounds(&draft.contours).expect("x bounds");
+        assert!(
+            (max_x - min_x - 320.0).abs() <= 8.0,
+            "expected restored master horizontal width registered to 320 fu (not +15% = 368 fu), got {}",
+            max_x - min_x
+        );
+        let xform = draft.layer_image_transform();
+        let raw_left = (xform * kurbo::Point::new(20.0, 15.0)).x;
+        let raw_right = (xform * kurbo::Point::new(60.0, 15.0)).x;
+        assert!(
+            (raw_left - min_x).abs() <= 6.0 && (raw_right - max_x).abs() <= 6.0,
+            "expected both left ({raw_left} vs {min_x}) and right ({raw_right} vs {max_x}) edges aligned"
+        );
+        // All coordinates must be clean integers (or 0.5 fallback, zero 4-decimal `.0625` clutter).
+        for pt in draft.contours.iter().flat_map(|c| &c.points) {
+            assert_eq!(
+                (pt.x * 2.0).fract(),
+                0.0,
+                "unexpected 4-decimal x coordinate {}",
+                pt.x
+            );
+            assert_eq!(
+                (pt.y * 2.0).fract(),
+                0.0,
+                "unexpected 4-decimal y coordinate {}",
+                pt.y
+            );
+        }
+    }
+
+    #[test]
+    fn inner_stem_crossbar_crotch_avoids_retrograde_hv_hook_and_uses_integer_coords() {
+        // Synthetic `H`-like arch + vertical stem contour with two sharp (~80°–90°) concave
+        // stem-to-arch junctions that previously produced 3.8u 90° horizontal hooks or gouged
+        // the outer arch.
+        let mut img = image::GrayImage::from_pixel(240, 260, image::Luma([255_u8]));
+        // Left vertical stem x=45..85, y=25..235.
+        for y in 25..235_u32 {
+            for x in 45..85_u32 {
+                img.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        // Top crossbar x=30..185, y=25..58.
+        for y in 25..58_u32 {
+            for x in 30..185_u32 {
+                img.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        // Downward-sloping right arch leaving stem at y=75..112 and curving down to right leg.
+        for x in 85..195_u32 {
+            let t = f64::from(x - 85) / 110.0;
+            let y_top = (76.0 + 92.0 * t * t) as u32;
+            let y_bot = (112.0 + 118.0 * t * t).min(235.0) as u32;
+            for y in y_top..y_bot {
+                img.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        for y in 155..235_u32 {
+            for x in 160..195_u32 {
+                img.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encode H crotch test");
+
+        let draft = trace_single_glyph_draft_with_quality(
+            &png,
+            "H",
+            &SingleTraceOptions {
+                band_bottom: 0.0,
+                band_top: 720.0,
+                profile: TraceProfile::Clean,
+                ..Default::default()
+            },
+            TraceQualityOptions::specimen_default(),
+        )
+        .expect("trace H crotch");
+
+        assert_eq!(
+            draft.curve_audit.corner_count, 0,
+            "expected all-smooth outline"
+        );
+        assert_eq!(draft.curve_audit.kink_count, 0, "expected zero G1 kinks");
+        assert_eq!(
+            draft.curve_audit.non_hv_extrema_count, 0,
+            "expected zero non-H/V extrema"
+        );
+        assert_eq!(
+            draft.curve_audit.bunched_node_count, 0,
+            "expected zero bunched points"
+        );
+        for pt in draft.contours.iter().flat_map(|c| &c.points) {
+            assert_eq!(
+                pt.x.fract(),
+                0.0,
+                "expected clean integer x coordinate, got {}",
+                pt.x
+            );
+            assert_eq!(
+                pt.y.fract(),
+                0.0,
+                "expected clean integer y coordinate, got {}",
+                pt.y
+            );
+        }
     }
 }
