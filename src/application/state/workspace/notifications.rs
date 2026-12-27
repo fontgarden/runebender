@@ -32,6 +32,7 @@ pub(crate) enum BackgroundJob {
     Qa,
     Script,
     Shapes,
+    Specimen,
     Sources,
     Training,
     #[cfg(feature = "voice")]

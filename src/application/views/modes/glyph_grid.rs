@@ -870,6 +870,32 @@ impl GridWidget {
         }
     }
 
+    /// Scroll the grid just enough to keep the primary selected cell fully visible.
+    pub(crate) fn reveal_selected(&mut self) {
+        if self.size.height <= 0.0 {
+            return;
+        }
+        let Some(target) = self
+            .selected
+            .and_then(|selected| self.cells.iter().position(|cell| cell.index == selected))
+        else {
+            return;
+        };
+        let rows = self.packed();
+        if let Some(row) = rows
+            .iter()
+            .position(|packed| packed.iter().any(|(cell, _)| *cell == target))
+        {
+            let first = self.scroll_row();
+            let visible = self.visible_rows();
+            if row < first {
+                self.set_scroll_row(row, rows.len());
+            } else if row >= first + visible {
+                self.set_scroll_row(row + 1 - visible, rows.len());
+            }
+        }
+    }
+
     /// Move the primary selection in display order and keep it fully visible.
     fn step_selection(&mut self, offset: isize) -> Option<usize> {
         let current = self
@@ -888,20 +914,7 @@ impl GridWidget {
         let index = self.cells[target].index;
         self.selected = Some(index);
         self.multi = Arc::default();
-
-        let rows = self.packed();
-        if let Some(row) = rows
-            .iter()
-            .position(|packed| packed.iter().any(|(cell, _)| *cell == target))
-        {
-            let first = self.scroll_row();
-            let visible = self.visible_rows();
-            if row < first {
-                self.set_scroll_row(row, rows.len());
-            } else if row >= first + visible {
-                self.set_scroll_row(row + 1 - visible, rows.len());
-            }
-        }
+        self.reveal_selected();
         Some(index)
     }
 }
@@ -1635,6 +1648,7 @@ where
         }
         if self.selected != prev.selected {
             element.widget.selected = self.selected;
+            element.widget.reveal_selected();
             changed = true;
         }
         if !Arc::ptr_eq(&self.multi, &prev.multi) {
@@ -2167,6 +2181,30 @@ mod thumbnail_tests {
         assert_eq!(grid.step_selection(-1), Some(last));
         grid.cells = Arc::default();
         assert_eq!(grid.step_selection(1), None);
+    }
+
+    #[test]
+    fn reveal_selected_scrolls_offscreen_cells_and_keeps_visible_cells_steady() {
+        let mut grid = rail();
+        grid.size = Size::new(246.0, 538.0);
+        assert_eq!(grid.scroll, 0.0);
+
+        // Selecting a cell already visible in the viewport does not jump scroll.
+        grid.selected = Some(2);
+        grid.reveal_selected();
+        assert_eq!(grid.scroll, 0.0);
+
+        // Selecting a cell far below scrolls down just enough to reveal its row.
+        let last = grid.cells.last().unwrap().index;
+        grid.selected = Some(last);
+        grid.reveal_selected();
+        assert!(grid.scroll > 0.0);
+
+        // Selecting the first cell scrolls back to row 0.
+        let first = grid.cells.first().unwrap().index;
+        grid.selected = Some(first);
+        grid.reveal_selected();
+        assert_eq!(grid.scroll, 0.0);
     }
 
     #[test]

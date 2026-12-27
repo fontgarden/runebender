@@ -246,6 +246,91 @@ pub(crate) struct DroppedSpecimen {
     pub(crate) sha256: String,
 }
 
+/// Lifecycle phase of a live specimen-to-font build in the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecimenPhase {
+    Scanning,
+    Ready,
+    Streaming,
+    Complete,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type PendingSpecimenScan = Arc<
+    std::sync::Mutex<Option<Result<runebender::formats::image_trace::SpecimenScanSummary, String>>>,
+>;
+
+/// Live progress, background pre-scan summary, and grid-spotlight queue for specimen intake.
+pub(crate) struct SpecimenIntake {
+    pub(crate) phase: SpecimenPhase,
+    pub(crate) stage_text: String,
+    pub(crate) scan_summary: Option<runebender::formats::image_trace::SpecimenScanSummary>,
+    #[cfg(not(target_arch = "wasm32"))]
+    scan_result: Option<PendingSpecimenScan>,
+    pub(crate) scan_tick: u8,
+    pub(crate) expected_total: usize,
+    explicit_expected_total: bool,
+    pub(crate) populated_all: std::collections::BTreeSet<String>,
+    displayed_glyphs: std::collections::BTreeSet<String>,
+    pub(crate) displayed_count: usize,
+    pub(crate) spotlight_queue: std::collections::VecDeque<String>,
+    pub(crate) current_glyph: Option<String>,
+    pub(crate) live_sample_chars: String,
+    pub(crate) creep_bonus: f32,
+    creep_ticks: u8,
+    pending_complete: bool,
+}
+
+impl SpecimenIntake {
+    pub(crate) fn scanning() -> Self {
+        Self {
+            phase: SpecimenPhase::Scanning,
+            stage_text: "Reading specimen raster\u{2026}".into(),
+            scan_summary: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            scan_result: None,
+            scan_tick: 0,
+            expected_total: 26,
+            explicit_expected_total: false,
+            populated_all: std::collections::BTreeSet::new(),
+            displayed_glyphs: std::collections::BTreeSet::new(),
+            displayed_count: 0,
+            spotlight_queue: std::collections::VecDeque::new(),
+            current_glyph: None,
+            live_sample_chars: String::new(),
+            creep_bonus: 0.0,
+            creep_ticks: 0,
+            pending_complete: false,
+        }
+    }
+
+    pub(crate) fn streaming() -> Self {
+        Self {
+            phase: SpecimenPhase::Streaming,
+            stage_text: "Building glyphs live\u{2026}".into(),
+            ..Self::scanning()
+        }
+    }
+
+    /// Progress fraction (`0.0..=1.0`) for the live specimen status bar.
+    pub(crate) fn progress_fraction(&self) -> f64 {
+        match self.phase {
+            SpecimenPhase::Scanning => match self.scan_tick {
+                0 => 0.18,
+                1 => 0.52,
+                _ => 0.85,
+            },
+            SpecimenPhase::Ready => 0.0,
+            SpecimenPhase::Streaming => {
+                let denom = self.expected_total.max(self.displayed_count).max(1) as f64;
+                let base = self.displayed_count as f64 / denom;
+                (base + f64::from(self.creep_bonus)).clamp(0.02, 0.94)
+            }
+            SpecimenPhase::Complete => 1.0,
+        }
+    }
+}
+
 /// Uncommitted field values and selection bounds shown in the inspector.
 pub(crate) struct InspectorDrafts {
     pub(crate) layer_name_buf: String,
@@ -830,6 +915,8 @@ pub(crate) struct Workspace {
     pub(crate) standard: runebender::font::standard::DesignStandard,
     /// A raster specimen dropped onto the Welcome screen or Glyph Grid for `specimen-to-font`.
     pub(crate) dropped_specimen: Option<DroppedSpecimen>,
+    /// Live pre-scan, progress bar, and grid-spotlight cascade state for specimen builds.
+    pub(crate) specimen_intake: Option<SpecimenIntake>,
     /// Source paths whose disk contents define the conflict baseline.
     pub(crate) source_roots: Vec<std::path::PathBuf>,
     /// Hash of the source tree at open or last successful save.
@@ -956,9 +1043,56 @@ impl Workspace {
         }
     }
 
-    /// Compact footer readout for the connected external AI client.
+    /// Compact footer readout for the connected external AI client or active specimen intake.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn connected_ai_footer_label(&self) -> Option<String> {
+        let client_name = self.connected_ai_name();
+        if let Some(intake) = &self.specimen_intake {
+            let prefix = client_name.unwrap_or("Specimen");
+            match intake.phase {
+                SpecimenPhase::Scanning => {
+                    return Some(format!("{prefix} \u{00b7} Scanning\u{2026}"));
+                }
+                SpecimenPhase::Ready => {
+                    if let Some(summary) = intake.scan_summary
+                        && summary.detected_lines > 0
+                    {
+                        if client_name.is_some()
+                            || self.ai_tools.ai_clients.antigravity_plugin_current
+                        {
+                            return Some(format!(
+                                "{prefix} \u{00b7} {} lines \u{00b7} ~{} shapes",
+                                summary.detected_lines, summary.estimated_glyphs
+                            ));
+                        }
+                    } else if let Some(name) = client_name {
+                        return Some(format!("{name} \u{00b7} Specimen ready"));
+                    } else if self.ai_tools.ai_clients.antigravity_plugin_current {
+                        return Some("Specimen \u{00b7} Ready".into());
+                    }
+                }
+                SpecimenPhase::Streaming | SpecimenPhase::Complete => {
+                    let expected = intake.expected_total.max(intake.displayed_count);
+                    if intake.displayed_count > 0 {
+                        return Some(match intake.current_glyph.as_deref() {
+                            Some(glyph) => format!(
+                                "{prefix} \u{00b7} {} / {expected} ({glyph})",
+                                intake.displayed_count
+                            ),
+                            None => {
+                                format!("{prefix} \u{00b7} {} / {expected}", intake.displayed_count)
+                            }
+                        });
+                    }
+                    let state = if intake.phase == SpecimenPhase::Complete {
+                        "Complete"
+                    } else {
+                        "Building\u{2026}"
+                    };
+                    return Some(format!("{prefix} \u{00b7} {state}"));
+                }
+            }
+        }
         #[cfg(unix)]
         {
             self.connected_ai.as_ref().map(|ai| {
@@ -1013,10 +1147,331 @@ impl Workspace {
             height_px,
             sha256,
         });
+        let mut intake = SpecimenIntake::scanning();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !cfg!(test)
+            && crate::application::env::LaunchOptions::current()
+                .capture
+                .is_some()
+        {
+            if let Ok(summary) = runebender::formats::image_trace::scan_specimen_overview(&bytes) {
+                intake.scan_summary = Some(summary);
+                if summary.estimated_glyphs > 0 {
+                    intake.expected_total = summary.estimated_glyphs;
+                }
+            }
+            intake.phase = SpecimenPhase::Ready;
+            intake.stage_text = match intake.scan_summary {
+                Some(summary) if summary.detected_lines > 0 => format!(
+                    "{} lines \u{00b7} ~{} character shapes",
+                    summary.detected_lines, summary.estimated_glyphs
+                ),
+                _ => "Ready \u{2014} run /specimen-to-font in AI chat".into(),
+            };
+            self.open_local_ai_rail();
+        } else {
+            let result_slot: PendingSpecimenScan = Arc::new(std::sync::Mutex::new(None));
+            let worker_slot = Arc::clone(&result_slot);
+            let notifications = self.notifications.clone();
+            std::thread::spawn(move || {
+                let scanned = runebender::formats::image_trace::scan_specimen_overview(&bytes);
+                *worker_slot
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(scanned);
+                notifications.ready(notifications::BackgroundJob::Specimen);
+            });
+            intake.scan_result = Some(result_slot);
+            self.open_local_ai_rail();
+            self.notifications.schedule(
+                notifications::BackgroundJob::Specimen,
+                std::time::Duration::from_millis(90),
+            );
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            intake.phase = SpecimenPhase::Ready;
+            intake.stage_text = "Ready \u{2014} run /specimen-to-font in AI chat".into();
+        }
+        self.specimen_intake = Some(intake);
         self.note = format!(
             "Specimen loaded: {file_name} ({width_px}×{height_px} px) — ready for specimen-to-font"
         );
         Ok(())
+    }
+
+    /// Copy a ready-to-paste `/specimen-to-font` prompt to the system clipboard.
+    pub(crate) fn copy_specimen_ai_prompt(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use copypasta::ClipboardProvider as _;
+
+            let prompt = if let Some(specimen) = &self.dropped_specimen {
+                format!(
+                    "/specimen-to-font {}\nTarget design standard: {}. Stream glyphs live via specimen_populate with stage updates and expected_total.",
+                    specimen.path.display(),
+                    self.standard.name(),
+                )
+            } else {
+                format!(
+                    "/specimen-to-font\nTarget design standard: {}. Stream glyphs live via specimen_populate with stage updates and expected_total.",
+                    self.standard.name(),
+                )
+            };
+            self.note = match copypasta::ClipboardContext::new()
+                .and_then(|mut clipboard| clipboard.set_contents(prompt))
+            {
+                Ok(()) => "Copied live build prompt \u{2014} paste in AI chat".into(),
+                Err(error) => format!("Clipboard: {error}"),
+            };
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.note = "Clipboard is not available in this demo".into();
+        }
+    }
+
+    /// Clear any attached dropped specimen and reset live specimen build progress.
+    pub(crate) fn clear_dropped_specimen(&mut self) {
+        self.dropped_specimen = None;
+        self.specimen_intake = None;
+        self.note = "Cleared specimen".into();
+    }
+
+    /// Record live stage, expected total, completion, and populated glyphs from `specimen_populate`.
+    #[cfg(unix)]
+    pub(crate) fn record_specimen_populate_progress(
+        &mut self,
+        result: &serde_json::Value,
+        populated: &[String],
+    ) {
+        let stage = result
+            .get("stage")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let expected_total = result
+            .get("expected_total")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|&value| value > 0);
+        let complete = result
+            .get("complete")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+        let intake = self
+            .specimen_intake
+            .get_or_insert_with(SpecimenIntake::streaming);
+        if intake.phase != SpecimenPhase::Complete {
+            intake.phase = SpecimenPhase::Streaming;
+        }
+        if let Some(text) = stage {
+            intake.stage_text = text.to_owned();
+        } else if !populated.is_empty()
+            && matches!(
+                intake.stage_text.as_str(),
+                "" | "Reading specimen raster\u{2026}"
+                    | "Detecting baselines & character shapes\u{2026}"
+            )
+        {
+            intake.stage_text = "Streaming traced glyphs live\u{2026}".into();
+        }
+        if let Some(total) = expected_total {
+            intake.expected_total = total;
+            intake.explicit_expected_total = true;
+        }
+        intake.creep_bonus = 0.0;
+        intake.creep_ticks = 0;
+        if complete {
+            intake.pending_complete = true;
+        } else if !populated.is_empty() || stage.is_some() {
+            intake.pending_complete = false;
+            intake.phase = SpecimenPhase::Streaming;
+        }
+
+        for name in populated {
+            intake.populated_all.insert(name.clone());
+            intake.spotlight_queue.push_back(name.clone());
+        }
+
+        // Spotlight the first newly queued glyph with 0 ms latency.
+        let first_glyph = intake.spotlight_queue.pop_front();
+        let has_more_queued = !intake.spotlight_queue.is_empty();
+        let finish_now = !has_more_queued && intake.pending_complete;
+        if let Some(glyph) = first_glyph {
+            self.spotlight_specimen_glyph(&glyph);
+        }
+        if finish_now && let Some(intake) = self.specimen_intake.as_mut() {
+            intake.phase = SpecimenPhase::Complete;
+            intake.pending_complete = false;
+            intake.creep_bonus = 0.0;
+            intake.creep_ticks = 0;
+            if stage.is_none() && intake.displayed_count > 0 {
+                intake.stage_text = format!("Built {} glyphs", intake.displayed_count);
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if has_more_queued {
+            self.notifications.schedule(
+                notifications::BackgroundJob::Specimen,
+                std::time::Duration::from_millis(65),
+            );
+        } else if !finish_now {
+            self.notifications.schedule(
+                notifications::BackgroundJob::Specimen,
+                std::time::Duration::from_millis(350),
+            );
+        }
+
+        if populated.is_empty() && result["font_info_changed"] != true {
+            if let Some(text) = stage {
+                self.note = text.to_owned();
+            } else if complete {
+                self.note = "Specimen build complete".into();
+            }
+        }
+    }
+
+    fn spotlight_specimen_glyph(&mut self, glyph_name: &str) {
+        let index = self.font.index_of(glyph_name);
+        let codepoint = index
+            .and_then(|i| self.font.glyphs.get(i))
+            .and_then(|entry| entry.codepoint)
+            .filter(|ch| !ch.is_control());
+        if let Some(index) = index {
+            self.selected = Some(index);
+            self.multi_selected = Arc::default();
+        }
+        let Some(intake) = self.specimen_intake.as_mut() else {
+            return;
+        };
+        intake.displayed_glyphs.insert(glyph_name.to_owned());
+        intake.displayed_count = intake.displayed_glyphs.len();
+        intake.current_glyph = Some(glyph_name.to_owned());
+        intake.creep_bonus = 0.0;
+        intake.creep_ticks = 0;
+
+        if let Some(ch) = codepoint
+            && intake.live_sample_chars.chars().count() < 36
+            && !intake.live_sample_chars.contains(ch)
+        {
+            let prev = intake.live_sample_chars.clone();
+            intake.live_sample_chars.push(ch);
+            if self.untitled
+                && !self.has_text_session
+                && (self.preview.preview_text.is_empty() || self.preview.preview_text == prev)
+            {
+                self.preview.preview_text = intake.live_sample_chars.clone();
+            }
+        }
+    }
+
+    /// Advance the background pre-scan, 65 ms cell-by-cell spotlight cascade, or streaming heartbeat.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn specimen_pump(&mut self) {
+        const CASCADE_STEP_MS: u64 = 65;
+        const SCAN_BEAT_MS: u64 = 110;
+        const HEARTBEAT_MS: u64 = 350;
+        const MAX_CREEP_TICKS: u8 = 25;
+
+        let Some(intake) = self.specimen_intake.as_mut() else {
+            return;
+        };
+
+        let scanned = intake.scan_result.as_ref().and_then(|slot| {
+            slot.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+        });
+        if let Some(outcome) = scanned {
+            intake.scan_result = None;
+            if let Ok(summary) = outcome {
+                intake.scan_summary = Some(summary);
+                if !intake.explicit_expected_total && summary.estimated_glyphs > 0 {
+                    intake.expected_total = summary.estimated_glyphs;
+                }
+            }
+        }
+
+        if intake.phase == SpecimenPhase::Scanning {
+            intake.scan_tick = intake.scan_tick.saturating_add(1);
+            if intake.scan_tick == 1 {
+                intake.stage_text = "Detecting baselines & character shapes\u{2026}".into();
+                self.notifications.schedule(
+                    notifications::BackgroundJob::Specimen,
+                    std::time::Duration::from_millis(SCAN_BEAT_MS),
+                );
+                return;
+            }
+            if intake.scan_summary.is_some()
+                || intake.scan_result.is_none()
+                || intake.scan_tick >= 3
+            {
+                intake.phase = SpecimenPhase::Ready;
+                intake.stage_text = match intake.scan_summary {
+                    Some(summary) if summary.detected_lines > 0 => format!(
+                        "{} lines \u{00b7} ~{} character shapes",
+                        summary.detected_lines, summary.estimated_glyphs
+                    ),
+                    _ => "Ready \u{2014} run /specimen-to-font in AI chat".into(),
+                };
+            } else {
+                self.notifications.schedule(
+                    notifications::BackgroundJob::Specimen,
+                    std::time::Duration::from_millis(SCAN_BEAT_MS),
+                );
+            }
+            return;
+        }
+
+        if let Some(next_glyph) = intake.spotlight_queue.pop_front() {
+            let has_more = !intake.spotlight_queue.is_empty();
+            let finish_after = !has_more && intake.pending_complete;
+            self.spotlight_specimen_glyph(&next_glyph);
+            if finish_after && let Some(intake) = self.specimen_intake.as_mut() {
+                intake.phase = SpecimenPhase::Complete;
+                intake.pending_complete = false;
+                intake.creep_bonus = 0.0;
+                intake.creep_ticks = 0;
+                if intake.displayed_count > 0
+                    && matches!(
+                        intake.stage_text.as_str(),
+                        "" | "Streaming traced glyphs live\u{2026}"
+                            | "Building glyphs live\u{2026}"
+                    )
+                {
+                    intake.stage_text = format!("Built {} glyphs", intake.displayed_count);
+                }
+            } else if has_more {
+                self.notifications.schedule(
+                    notifications::BackgroundJob::Specimen,
+                    std::time::Duration::from_millis(CASCADE_STEP_MS),
+                );
+            } else {
+                self.notifications.schedule(
+                    notifications::BackgroundJob::Specimen,
+                    std::time::Duration::from_millis(HEARTBEAT_MS),
+                );
+            }
+            return;
+        }
+
+        if intake.phase == SpecimenPhase::Streaming {
+            if intake.pending_complete {
+                intake.phase = SpecimenPhase::Complete;
+                intake.pending_complete = false;
+                intake.creep_bonus = 0.0;
+                intake.creep_ticks = 0;
+            } else if intake.creep_ticks < MAX_CREEP_TICKS {
+                intake.creep_ticks += 1;
+                intake.creep_bonus = (intake.creep_bonus + 0.004).min(0.10);
+                self.notifications.schedule(
+                    notifications::BackgroundJob::Specimen,
+                    std::time::Duration::from_millis(HEARTBEAT_MS),
+                );
+            }
+        }
     }
 }
 
@@ -1162,6 +1617,14 @@ impl AppState {
             update_restart_ready: false,
         };
         if let Some(path) = path {
+            let is_specimen_image = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_lowercase())
+                .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"));
+            if is_specimen_image {
+                app.file_dropped(path.to_path_buf());
+                return app;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if crate::application::state::font_model::background_documents() {
                 app.begin_open(path, true);
@@ -2006,6 +2469,15 @@ mod tests {
         assert!(attached.sha256.starts_with("sha256:"));
         assert!(workspace.note.contains("Specimen loaded:"));
         assert!(workspace.note.contains("16×12 px"));
+        assert!(!workspace.left_collapsed);
+        assert!(matches!(workspace.rail, Rail::LocalAi));
+        assert_eq!(
+            workspace
+                .specimen_intake
+                .as_ref()
+                .map(|intake| intake.phase),
+            Some(SpecimenPhase::Scanning)
+        );
 
         app.file_dropped(second.clone());
         let workspace = app.workspace.as_ref().expect("workspace stays open");

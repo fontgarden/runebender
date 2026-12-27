@@ -1272,6 +1272,214 @@ fn decode_ink_gray(
     Ok(gray)
 }
 
+/// Fast ink-band summary extracted from a dropped specimen sheet before AI analysis begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecimenScanSummary {
+    /// Number of horizontal text-line bands detected in the specimen.
+    pub detected_lines: usize,
+    /// Estimated count of contiguous character shapes across all detected lines.
+    pub estimated_glyphs: usize,
+    /// Median height of detected text-line bands, scaled back to original image pixels.
+    pub median_line_height_px: u32,
+}
+
+/// Scan a raster specimen sheet for horizontal text lines and character-shape count.
+///
+/// Large sheets are downscaled proportionally to a 1200-pixel maximum edge so the
+/// scan completes in a few milliseconds on a background thread.
+/// `median_line_height_px` is scaled back to the original image dimensions.
+pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary, String> {
+    const MAX_SCAN_EDGE: u32 = 2_000;
+    const MIN_LINE_HEIGHT_PX: u32 = 8;
+    const MAX_ROW_GAP_PX: u32 = 1;
+    const MIN_GLYPH_RUN_WIDTH_PX: u32 = 2;
+    const SCAN_INK_LUMA: u8 = 128;
+
+    let decoded = decode_ink_gray(image_bytes, true, false)?;
+    let orig_width = decoded.width();
+    let orig_height = decoded.height();
+    let max_edge = orig_width.max(orig_height);
+    let (working, height_scale) = if max_edge > MAX_SCAN_EDGE {
+        let ratio = f64::from(MAX_SCAN_EDGE) / f64::from(max_edge);
+        let scaled_w = ((f64::from(orig_width) * ratio).round() as u32).max(1);
+        let scaled_h = ((f64::from(orig_height) * ratio).round() as u32).max(1);
+        let resized = image::imageops::resize(
+            &decoded,
+            scaled_w,
+            scaled_h,
+            image::imageops::FilterType::Triangle,
+        );
+        (resized, f64::from(orig_height) / f64::from(scaled_h))
+    } else {
+        (decoded, 1.0)
+    };
+
+    let width = working.width();
+    let height = working.height();
+    let min_row_ink = (width as usize / 250).max(3);
+
+    let mut row_ink = Vec::with_capacity(height as usize);
+    let mut raw_bands: Vec<(u32, u32)> = Vec::new();
+    let mut current_band: Option<(u32, u32)> = None;
+    for y in 0..height {
+        let mut ink = 0_usize;
+        for x in 0..width {
+            if working.get_pixel(x, y).0[0] < SCAN_INK_LUMA {
+                ink += 1;
+            }
+        }
+        row_ink.push(ink);
+        if ink >= min_row_ink {
+            match current_band {
+                Some((start, last)) if y <= last + MAX_ROW_GAP_PX + 1 => {
+                    current_band = Some((start, y));
+                }
+                Some((start, last)) => {
+                    if last - start + 1 >= MIN_LINE_HEIGHT_PX {
+                        raw_bands.push((start, last));
+                    }
+                    current_band = Some((y, y));
+                }
+                None => {
+                    current_band = Some((y, y));
+                }
+            }
+        }
+    }
+    if let Some((start, last)) = current_band
+        && last - start + 1 >= MIN_LINE_HEIGHT_PX
+    {
+        raw_bands.push((start, last));
+    }
+
+    // Split vertically touching lines (such as descenders brushing the next line's cap tops)
+    // whenever a deep interior row-ink valley separates two strong line peaks.
+    let mut bands: Vec<(u32, u32)> = Vec::with_capacity(raw_bands.len() + 2);
+    let mut stack: Vec<(u32, u32)> = raw_bands.into_iter().rev().collect();
+    while let Some((start, end)) = stack.pop() {
+        let span = end - start + 1;
+        let mut split_at: Option<u32> = None;
+        if span >= MIN_LINE_HEIGHT_PX * 3 {
+            let lo = start + MIN_LINE_HEIGHT_PX;
+            let hi = end - MIN_LINE_HEIGHT_PX;
+            let mut best_valley = usize::MAX;
+            for v in lo..=hi {
+                let valley = row_ink[v as usize];
+                if valley >= best_valley {
+                    continue;
+                }
+                let left_peak = row_ink[start as usize..v as usize]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                let right_peak = row_ink[(v + 1) as usize..=end as usize]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                let min_peak = left_peak.min(right_peak);
+                if min_peak >= min_row_ink * 4 && valley.saturating_mul(6) <= min_peak {
+                    best_valley = valley;
+                    split_at = Some(v);
+                }
+            }
+        }
+        if let Some(v) = split_at {
+            if end > v && end - (v + 1) + 1 >= MIN_LINE_HEIGHT_PX {
+                stack.push((v + 1, end));
+            }
+            if v > start && (v - 1) - start + 1 >= MIN_LINE_HEIGHT_PX {
+                stack.push((start, v - 1));
+            }
+        } else {
+            bands.push((start, end));
+        }
+    }
+
+    let mut band_heights: Vec<u32> = bands.iter().map(|&(s, e)| e - s + 1).collect();
+    band_heights.sort_unstable();
+    let median_scaled_h = if band_heights.is_empty() {
+        0.0
+    } else {
+        let mid = band_heights.len() / 2;
+        if band_heights.len().is_multiple_of(2) {
+            f64::from(band_heights[mid - 1] + band_heights[mid]) * 0.5
+        } else {
+            f64::from(band_heights[mid])
+        }
+    };
+
+    let mut run_widths: Vec<u32> = Vec::new();
+    for &(start_y, end_y) in &bands {
+        let mut current_run: Option<(u32, u32)> = None;
+        for x in 0..width {
+            let mut col_has_ink = false;
+            for y in start_y..=end_y {
+                if working.get_pixel(x, y).0[0] < SCAN_INK_LUMA {
+                    col_has_ink = true;
+                    break;
+                }
+            }
+            if col_has_ink {
+                match current_run {
+                    Some((start, last)) if x == last + 1 => {
+                        current_run = Some((start, x));
+                    }
+                    Some((start, last)) => {
+                        let w = last - start + 1;
+                        if w >= MIN_GLYPH_RUN_WIDTH_PX {
+                            run_widths.push(w);
+                        }
+                        current_run = Some((x, x));
+                    }
+                    None => {
+                        current_run = Some((x, x));
+                    }
+                }
+            }
+        }
+        if let Some((start, last)) = current_run {
+            let w = last - start + 1;
+            if w >= MIN_GLYPH_RUN_WIDTH_PX {
+                run_widths.push(w);
+            }
+        }
+    }
+
+    let single_cap = (median_scaled_h * 1.35).max(f64::from(MIN_GLYPH_RUN_WIDTH_PX));
+    let mut normal_runs: Vec<u32> = run_widths
+        .iter()
+        .copied()
+        .filter(|&w| f64::from(w) <= single_cap)
+        .collect();
+    normal_runs.sort_unstable();
+    let typical_char_w = if !normal_runs.is_empty() {
+        f64::from(normal_runs[normal_runs.len() / 2]).max(4.0)
+    } else {
+        (median_scaled_h * 0.68).max(4.0)
+    };
+
+    let estimated_glyphs: usize = run_widths
+        .iter()
+        .map(|&w| {
+            if f64::from(w) > typical_char_w * 1.55 {
+                ((f64::from(w) / typical_char_w).round() as usize).max(1)
+            } else {
+                1
+            }
+        })
+        .sum();
+
+    let median_line_height_px = (median_scaled_h * height_scale).round() as u32;
+
+    Ok(SpecimenScanSummary {
+        detected_lines: bands.len(),
+        estimated_glyphs,
+        median_line_height_px,
+    })
+}
+
 fn is_ink_pixel(luma: u8, invert: bool) -> bool {
     if invert {
         luma > 255 - INK_LUMA_THRESHOLD
@@ -4863,5 +5071,36 @@ mod draft_tests {
             "expected compact native img2bez node count (<= 24), got {}",
             draft.curve_audit.on_curve_count
         );
+    }
+
+    #[test]
+    fn scan_specimen_overview_detects_two_lines_and_character_shapes() {
+        let mut img = image::GrayImage::from_pixel(320, 140, image::Luma([255_u8]));
+        // Line 1: 5 glyphs (height 24 px) at y = 20..44.
+        for index in 0..5_u32 {
+            let x0 = 20 + index * 48;
+            for y in 20..44_u32 {
+                for x in x0..x0 + 26 {
+                    img.put_pixel(x, y, image::Luma([20_u8]));
+                }
+            }
+        }
+        // Line 2: 4 glyphs (height 24 px) at y = 84..108.
+        for index in 0..4_u32 {
+            let x0 = 28 + index * 54;
+            for y in 84..108_u32 {
+                for x in x0..x0 + 28 {
+                    img.put_pixel(x, y, image::Luma([15_u8]));
+                }
+            }
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encode synthetic specimen sheet");
+
+        let summary = scan_specimen_overview(&png).expect("specimen overview scan succeeds");
+        assert_eq!(summary.detected_lines, 2);
+        assert_eq!(summary.estimated_glyphs, 9);
+        assert_eq!(summary.median_line_height_px, 24);
     }
 }

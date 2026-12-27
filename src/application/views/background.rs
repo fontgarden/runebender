@@ -180,6 +180,7 @@ fn update(workspace: &mut Workspace, job: BackgroundJob) {
         BackgroundJob::Qa => workspace.finish_google_fonts_qa(),
         BackgroundJob::Script => workspace.script_pump(),
         BackgroundJob::Shapes => workspace.shapes_pump(),
+        BackgroundJob::Specimen => workspace.specimen_pump(),
         BackgroundJob::Sources => {
             workspace.disk_watch.refresh_paths();
             workspace.reload_from_disk();

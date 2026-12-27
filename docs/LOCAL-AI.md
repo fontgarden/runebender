@@ -430,6 +430,10 @@ Send `expected_document_epoch` and the reviewed `expected_document_revision` on 
 An accepted change takes effect in the live document and can be saved from the editor.
 See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
 
+Dropping a raster specimen onto the Welcome screen or Glyph Grid opens the Local AI rail's **Specimen to Font** card, scans the sheet's detected text lines and approximate shape count in the background, and enables one-click prompt copy.
+Live `specimen_populate` requests accept optional `stage`, `expected_total`, and `complete` progress fields, including stage-only calls with an empty `glyphs` list when announcing calibration, Nano Banana synthesis, or build completion.
+When multi-glyph waves arrive, Runebender commits the outlines and calibrated grayscale PNG underlays immediately while cascading the Glyph Grid spotlight and auto-scroll across each purple draft cell.
+
 **Live MCP resources**
 
 Use `resources/list` for the available URIs and `resources/read` for the current JSON snapshot in a connected editor.

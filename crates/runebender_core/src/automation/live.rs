@@ -341,7 +341,7 @@ pub fn tools() -> Vec<agent::Tool> {
     });
     result.push(agent::Tool {
         name: "specimen_populate".into(),
-        description: "Stream 0 to 32 traced or refined specimen glyphs (with optional family metrics and calibrated background crop PNGs) directly into empty or purple-draft slots of the live editor, with one undo step per glyph and purple draft marks. Passing an empty glyphs array is allowed when updating font metrics or names. Strictly refuses to overwrite green or yellow designer-graded glyphs or non-purple drawn glyphs, and preserves existing non-purple marks on empty slots. Never saves the font.".into(),
+        description: "Stream 0 to 32 traced or refined specimen glyphs (with optional family metrics, live stage progress, and calibrated background crop PNGs) directly into empty or purple-draft slots of the live editor, with one undo step per glyph and purple draft marks. Passing an empty glyphs array is allowed when updating font metrics, names, or live stage progress. Strictly refuses to overwrite green or yellow designer-graded glyphs or non-purple drawn glyphs, and preserves existing non-purple marks on empty slots. Never saves the font.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -353,6 +353,9 @@ pub fn tools() -> Vec<agent::Tool> {
                 "descender": {"type": "number"},
                 "cap_height": {"type": "number"},
                 "x_height": {"type": "number"},
+                "stage": {"type": "string", "maxLength": 200, "description": "Short live pipeline status message shown in Runebender while building a specimen font."},
+                "expected_total": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Planned or estimated total glyph count for live progress display."},
+                "complete": {"type": "boolean", "description": "Set true on the final call to mark the live specimen build complete."},
                 "overwrite_drafts": {"type": "boolean", "default": true},
                 "glyphs": {
                     "type": "array",
@@ -1447,8 +1450,18 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         _ => return Err(format!("unsupported live tool: {name}")),
     };
     result["branch"] = json!(branch);
-    result["root_changed"] =
-        json!(branch.is_none() && matches!(name, "proposal_install" | "specimen_populate"));
+    let root_changed = branch.is_none()
+        && match name {
+            "proposal_install" => true,
+            "specimen_populate" => {
+                result["font_info_changed"] == true
+                    || result["populated"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+            }
+            _ => false,
+        };
+    result["root_changed"] = json!(root_changed);
     result["live"] = json!(true);
     result["source_id"] = json!(source.0);
     result["source"] = json!(source_path);
@@ -1535,6 +1548,9 @@ fn handle_specimen_populate(
         descender: Option<f64>,
         cap_height: Option<f64>,
         x_height: Option<f64>,
+        stage: Option<String>,
+        expected_total: Option<usize>,
+        complete: Option<bool>,
         #[serde(default = "default_true")]
         overwrite_drafts: bool,
         #[serde(default)]
@@ -1567,6 +1583,19 @@ fn handle_specimen_populate(
         serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
     if request.glyphs.len() > 32 {
         return Err("specimen_populate accepts at most 32 glyphs per call".into());
+    }
+    let stage = match request.stage.as_deref().map(str::trim) {
+        Some("") => return Err("stage must be non-empty when provided".into()),
+        Some(text) if text.chars().count() > 200 => {
+            return Err("stage must be at most 200 characters".into());
+        }
+        Some(text) => Some(text.to_owned()),
+        None => None,
+    };
+    if let Some(expected_total) = request.expected_total
+        && !(1..=4096).contains(&expected_total)
+    {
+        return Err("expected_total must be between 1 and 4096".into());
     }
     if let Some(upm) = request.units_per_em
         && (!upm.is_finite() || !(16.0..=16384.0).contains(&upm))
@@ -1626,9 +1655,11 @@ fn handle_specimen_populate(
         updated_font_info.metrics.x_height = Some(x_height);
     }
     let font_info_will_change = updated_font_info != current_font_info;
-    if request.glyphs.is_empty() && !font_info_will_change {
+    let has_progress =
+        stage.is_some() || request.expected_total.is_some() || request.complete.is_some();
+    if request.glyphs.is_empty() && !font_info_will_change && !has_progress {
         return Err(
-            "specimen_populate requires 1 to 32 glyphs or a non-empty font_info change".into(),
+            "specimen_populate requires 1 to 32 glyphs, font_info, or stage progress".into(),
         );
     }
 
@@ -1825,13 +1856,23 @@ fn handle_specimen_populate(
         populated.push(item.glyph);
     }
 
-    Ok(json!({
+    let mut response = json!({
         "ok": true,
         "installed": { "installed": populated },
         "populated": populated,
         "created": created,
         "font_info_changed": font_info_changed,
-    }))
+    });
+    if let Some(stage) = stage {
+        response["stage"] = json!(stage);
+    }
+    if let Some(expected_total) = request.expected_total {
+        response["expected_total"] = json!(expected_total);
+    }
+    if let Some(complete) = request.complete {
+        response["complete"] = json!(complete);
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -2517,5 +2558,47 @@ mod tests {
             Some("purple"),
             "unmarked slot should receive the purple draft mark"
         );
+
+        // 5. Stage-only progress call succeeds without changing the document revision and echoes fields.
+        let revision_before_stage = project.document_revision();
+        let stage_only = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "stage": "  Measuring cap height and baselines  ",
+                "expected_total": 78,
+                "complete": false,
+                "glyphs": []
+            }),
+        );
+        assert_eq!(stage_only["ok"], true, "{stage_only}");
+        assert_eq!(stage_only["root_changed"], false);
+        assert_eq!(stage_only["stage"], "Measuring cap height and baselines");
+        assert_eq!(stage_only["expected_total"], 78);
+        assert_eq!(stage_only["complete"], false);
+        assert_eq!(project.document_revision(), revision_before_stage);
+
+        // 6. Invalid stage or expected_total values are rejected.
+        let bad_stage = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "stage": "x".repeat(201),
+                "glyphs": []
+            }),
+        );
+        assert_eq!(bad_stage["ok"], false);
+        let bad_total = call(
+            &mut project,
+            "specimen_populate",
+            &json!({
+                "authorization": "user-approved",
+                "expected_total": 0,
+                "glyphs": []
+            }),
+        );
+        assert_eq!(bad_total["ok"], false);
     }
 }

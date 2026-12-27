@@ -473,6 +473,11 @@ impl Workspace {
                 };
             }
         }
+        if call.name == "specimen_populate" && result["ok"] == true {
+            let populated: Vec<String> =
+                serde_json::from_value(result["populated"].clone()).unwrap_or_default();
+            self.record_specimen_populate_progress(&result, &populated);
+        }
         self.modified |= self.font.project.is_modified();
         self.refresh_proposals();
         result
@@ -1859,6 +1864,132 @@ mod tests {
         assert_eq!(gated["error_code"], "editor_approval_pending");
 
         let _ = std::fs::remove_file(specimen_path);
+    }
+
+    #[test]
+    fn specimen_populate_cascades_spotlight_heartbeat_and_completion() {
+        use crate::application::state::workspace::SpecimenPhase;
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let square = json!([{
+            "points": [
+                {"x": 40.0, "y": 0.0, "type": "line", "smooth": false},
+                {"x": 40.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 0.0, "type": "line", "smooth": false}
+            ]
+        }]);
+
+        // Stage-only call works even without a dropped specimen file.
+        let stage_call = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "stage": "Tracing uppercase glyphs",
+                "expected_total": 4,
+                "glyphs": []
+            }),
+        };
+        let stage_res = app.call_remote_live(&stage_call, RemoteLivePolicy::Interactive);
+        assert_eq!(stage_res["ok"], true, "{stage_res}");
+        assert_eq!(stage_res["root_changed"], false);
+        let intake = app
+            .specimen_intake
+            .as_ref()
+            .expect("specimen intake initialized on stage call");
+        assert_eq!(intake.phase, SpecimenPhase::Streaming);
+        assert_eq!(intake.stage_text, "Tracing uppercase glyphs");
+        assert_eq!(intake.expected_total, 4);
+        assert_eq!(intake.displayed_count, 0);
+
+        // Two-glyph batch spotlights the first glyph immediately and queues the second.
+        let batch_call = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "stage": "Streaming H and O",
+                "glyphs": [
+                    {"glyph": "H", "width": 640.0, "contours": square},
+                    {"glyph": "O", "width": 680.0, "contours": square}
+                ]
+            }),
+        };
+        let batch_res = app.call_remote_live(&batch_call, RemoteLivePolicy::Interactive);
+        assert_eq!(batch_res["ok"], true, "{batch_res}");
+        assert_eq!(app.selected, app.font.index_of("H"));
+        assert_eq!(app.specimen_intake.as_ref().unwrap().displayed_count, 1);
+        assert_eq!(
+            app.specimen_intake
+                .as_ref()
+                .unwrap()
+                .current_glyph
+                .as_deref(),
+            Some("H")
+        );
+        assert_eq!(app.specimen_intake.as_ref().unwrap().live_sample_chars, "H");
+        assert_eq!(app.preview.preview_text, "H");
+
+        // Pumping the 65 ms cascade advances spotlight to the second glyph.
+        app.specimen_pump();
+        assert_eq!(app.selected, app.font.index_of("O"));
+        assert_eq!(app.specimen_intake.as_ref().unwrap().displayed_count, 2);
+        assert_eq!(
+            app.specimen_intake.as_ref().unwrap().live_sample_chars,
+            "HO"
+        );
+        assert_eq!(app.preview.preview_text, "HO");
+        assert_eq!(
+            app.connected_ai_footer_label().as_deref(),
+            Some("External AI (MCP) \u{00b7} 2 / 4 (O)")
+        );
+        let hello = ToolCall {
+            name: runebender::automation::live::CLIENT_HELLO.into(),
+            arguments: json!({
+                "client_name": "antigravity",
+                "client_version": "1.0"
+            }),
+        };
+        assert_eq!(
+            app.call_remote_live(&hello, RemoteLivePolicy::Interactive)["ok"],
+            true
+        );
+        assert_eq!(
+            app.connected_ai_footer_label().as_deref(),
+            Some("Google Antigravity \u{00b7} 2 / 4 (O)")
+        );
+
+        // Heartbeat pump gently nudges progress while waiting between batches.
+        let before_creep = app.specimen_intake.as_ref().unwrap().progress_fraction();
+        app.specimen_pump();
+        let after_creep = app.specimen_intake.as_ref().unwrap().progress_fraction();
+        assert!(after_creep > before_creep && after_creep <= 0.94);
+
+        // Complete call marks build complete once the queue is drained.
+        let finish_call = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "stage": "Finished specimen build",
+                "complete": true,
+                "glyphs": []
+            }),
+        };
+        let finish_res = app.call_remote_live(&finish_call, RemoteLivePolicy::Interactive);
+        assert_eq!(finish_res["ok"], true, "{finish_res}");
+        assert_eq!(
+            app.specimen_intake.as_ref().unwrap().phase,
+            SpecimenPhase::Complete
+        );
+        assert_eq!(
+            app.specimen_intake.as_ref().unwrap().progress_fraction(),
+            1.0
+        );
+
+        app.clear_dropped_specimen();
+        assert!(app.dropped_specimen.is_none());
+        assert!(app.specimen_intake.is_none());
     }
 
     #[test]

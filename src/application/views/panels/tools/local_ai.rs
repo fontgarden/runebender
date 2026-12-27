@@ -10,11 +10,90 @@ use std::sync::Arc;
 
 use crate::application::controller::features::graph::{self, file_label};
 use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
-use crate::application::state::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, SpecimenPhase, Workspace};
 use xilem::WidgetView;
+
+fn specimen_section(app: &Workspace) -> Option<Group> {
+    if app.dropped_specimen.is_none() && app.specimen_intake.is_none() {
+        return None;
+    }
+    let intake = app.specimen_intake.as_ref();
+    let phase = intake.map_or(SpecimenPhase::Ready, |state| state.phase);
+    let progress_fraction = intake.map_or(0.0, |state| state.progress_fraction());
+    let status_headline = intake
+        .map(|state| state.stage_text.as_str())
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| match phase {
+            SpecimenPhase::Scanning => "Reading specimen raster\u{2026}".into(),
+            SpecimenPhase::Ready => "Ready \u{2014} run /specimen-to-font in AI chat".into(),
+            SpecimenPhase::Streaming => "Building glyphs live\u{2026}".into(),
+            SpecimenPhase::Complete => "Specimen build complete".into(),
+        });
+
+    let (source_key, source_value) = if let Some(specimen) = &app.dropped_specimen {
+        (
+            "Size",
+            format!("{}\u{00d7}{} px", specimen.width_px, specimen.height_px),
+        )
+    } else {
+        ("Source", "Live session".into())
+    };
+
+    let displayed = intake.map_or(0, |state| state.displayed_count);
+    let expected = intake.map_or(26, |state| state.expected_total.max(state.displayed_count));
+    let progress_value = match intake.and_then(|state| state.current_glyph.as_deref()) {
+        Some(glyph) if displayed > 0 => format!("{displayed} / {expected} glyphs \u{00b7} {glyph}"),
+        _ => format!("{displayed} / {expected} glyphs"),
+    };
+
+    let mut rows = vec![
+        Row::Status {
+            text: status_headline,
+            fraction: Some(progress_fraction),
+        },
+        Row::KeyValue(vec![
+            (source_key.into(), source_value),
+            ("Progress".into(), progress_value),
+            ("Standard".into(), app.standard.name().into()),
+        ]),
+    ];
+    if let Some(sample) = intake
+        .map(|state| state.live_sample_chars.as_str())
+        .filter(|text| !text.is_empty())
+    {
+        rows.push(Row::meta(sample.to_owned()));
+    } else if let Some(specimen) = &app.dropped_specimen {
+        let name = specimen
+            .path
+            .file_name()
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_else(|| specimen.path.display().to_string());
+        rows.push(Row::meta(name));
+    }
+    rows.push(
+        if matches!(phase, SpecimenPhase::Scanning | SpecimenPhase::Ready) {
+            Row::Primary {
+                text: "Copy Live Build Prompt".into(),
+                on_click: click(Workspace::copy_specimen_ai_prompt),
+            }
+        } else {
+            Row::Secondary {
+                text: "Copy Live Build Prompt".into(),
+                on_click: click(Workspace::copy_specimen_ai_prompt),
+            }
+        },
+    );
+    rows.push(Row::Quiet {
+        text: "Clear Specimen".into(),
+        on_click: click(Workspace::clear_dropped_specimen),
+    });
+    Some(Group::new("", rows))
+}
 
 pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let in_editor = matches!(app.mode, Mode::Editor(_));
+    let specimen = specimen_section(app);
 
     #[cfg(not(target_arch = "wasm32"))]
     let connection = {
@@ -24,11 +103,6 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
                 text: format!("{client_name} connected"),
                 fraction: None,
             });
-            if app.dropped_specimen.is_some() {
-                rows.push(Row::meta(
-                    "Specimen loaded — run /specimen-to-font in your AI chat".into(),
-                ));
-            }
         } else if app.ai_tools.ai_clients.antigravity_plugin_current {
             rows.push(Row::body_text("Google Antigravity ready".into()));
             rows.push(Row::meta(
@@ -233,6 +307,14 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     });
 
     let mut sections = Vec::new();
+    if let Some(specimen) = specimen {
+        sections.push(recipes::section_of(
+            app,
+            "Specimen to Font",
+            "Specimen to Font",
+            vec![specimen],
+        ));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     sections.push(recipes::section_of(
         app,

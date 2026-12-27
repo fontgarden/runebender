@@ -505,6 +505,7 @@ impl Workspace {
             untitled: false,
             standard,
             dropped_specimen: None,
+            specimen_intake: None,
             source_roots,
             source_fingerprint,
             note: String::new(),
