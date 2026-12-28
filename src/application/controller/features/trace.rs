@@ -267,6 +267,15 @@ impl Workspace {
     /// With `dot_grid`, the traced points land on the editor's dot grid rather than the design
     /// grid.
     pub(crate) fn command_trace_placed_image(&mut self, dot_grid: bool) {
+        self.command_trace_placed_image_with_mode(dot_grid, self.trace.mode);
+    }
+
+    /// Add a trace of the open glyph's placed picture using an explicit `img2bez` curve mode.
+    pub(crate) fn command_trace_placed_image_with_mode(
+        &mut self,
+        dot_grid: bool,
+        mode: runebender::formats::image_trace::TraceModeChoice,
+    ) {
         if !matches!(self.mode, Mode::Editor(_)) {
             return;
         }
@@ -286,6 +295,7 @@ impl Workspace {
                 .ok_or("the placed image is missing from the source")?;
             let options = PlacedTraceOptions {
                 dot_grid,
+                mode,
                 ..self.trace_options()
             };
             trace_image_placed(
@@ -304,7 +314,7 @@ impl Workspace {
                     session.image_selected = false;
                     session.append_imported_contours(contours)
                 });
-                self.note = format!("Traced {count} contour(s)");
+                self.note = format!("Traced {count} contour(s) ({})", mode.name());
             }
             Err(error) => self.note = format!("Trace: {error}"),
         }

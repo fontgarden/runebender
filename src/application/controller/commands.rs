@@ -1396,12 +1396,22 @@ impl Workspace {
 
     /// Trace the placed picture where it sits, or pick a raster image and add its trace.
     pub(crate) fn command_trace_image(&mut self) {
+        self.command_trace_image_with_mode(
+            runebender::formats::image_trace::TraceModeChoice::Default,
+        );
+    }
+
+    /// Trace the placed picture or a chosen raster image using an explicit `img2bez` curve mode.
+    pub(crate) fn command_trace_image_with_mode(
+        &mut self,
+        mode: runebender::formats::image_trace::TraceModeChoice,
+    ) {
         if !matches!(self.mode, Mode::Editor(_)) {
             return;
         }
         // A placed picture is traced where it sits; without one, pick a file to trace.
         if self.session.has_image() {
-            self.command_trace_placed_image(false);
+            self.command_trace_placed_image_with_mode(false, mode);
             return;
         }
         let start = self
@@ -1418,6 +1428,7 @@ impl Workspace {
                 target_height: (self.font.ascender() - self.font.descender()).max(1.0),
                 y_offset: self.font.descender(),
                 advance: self.session.advance().max(1.0),
+                mode,
                 ..Default::default()
             },
         );
@@ -1425,7 +1436,7 @@ impl Workspace {
             Ok(glyph) => {
                 let count = glyph.len();
                 self.apply_op(move |session| session.append_imported_contours(glyph));
-                self.note = format!("Traced {count} contour(s)");
+                self.note = format!("Traced {count} contour(s) ({})", mode.name());
             }
             Err(error) => self.note = format!("Trace: {error}"),
         }
@@ -1922,6 +1933,15 @@ impl Workspace {
             A::BakeMasks => self.command_bake_masks(),
             A::ExportGlyphSvg => self.command_export_glyph_svg(),
             A::TraceImage => self.command_trace_image(),
+            A::TraceImageSmooth => self.command_trace_image_with_mode(
+                runebender::formats::image_trace::TraceModeChoice::Organic,
+            ),
+            A::TraceImageSmoothG2 => self.command_trace_image_with_mode(
+                runebender::formats::image_trace::TraceModeChoice::SmoothG2,
+            ),
+            A::TraceImageLine => self.command_trace_image_with_mode(
+                runebender::formats::image_trace::TraceModeChoice::LineOnly,
+            ),
             A::BoldenWithModel => self.command_bolden_with_model(),
             A::PlaceImage => self.command_place_image(),
             A::ImportSvg => self.command_import_svg(),

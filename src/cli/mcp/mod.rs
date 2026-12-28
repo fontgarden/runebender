@@ -944,7 +944,7 @@ fn resolve_trace_quality(
     profile: runebender::formats::image_trace::TraceProfile,
     is_specimen: bool,
     standard: runebender::font::standard::DesignStandard,
-    design_style: runebender::font::standard::DesignStyle,
+    design_style: Option<runebender::font::standard::DesignStyle>,
     explicit_trace_mode: Option<runebender::formats::image_trace::TraceModeChoice>,
     explicit_keep_corner_deg: Option<f64>,
     explicit_recover_valleys: Option<bool>,
@@ -954,12 +954,18 @@ fn resolve_trace_quality(
     use runebender::formats::image_trace::{TraceModeChoice, TraceQualityOptions};
 
     let mut q = if is_specimen {
-        TraceQualityOptions::for_standard_and_style(standard, design_style, true)
+        let mut base = TraceQualityOptions::specimen_default();
+        base.standard = standard;
+        base.allow_off_grid_handles = standard.spec().grid.allow_off_grid_handles;
+        if let Some(style) = design_style {
+            base.apply_design_style(style);
+        }
+        base
     } else {
         let mut base = TraceQualityOptions::legacy_for_profile(profile);
         base.standard = standard;
-        if design_style != runebender::font::standard::DesignStyle::Organic {
-            base.apply_design_style(design_style);
+        if let Some(style) = design_style {
+            base.apply_design_style(style);
         }
         base
     };
@@ -1229,8 +1235,7 @@ fn handle_trace_image_proposal(
             .get("design_style")
             .and_then(|v| v.as_str())
             .map(str::parse::<runebender::font::standard::DesignStyle>)
-            .transpose()?
-            .unwrap_or_default();
+            .transpose()?;
         let explicit_keep_corner_deg = args.get("keep_corner_deg").and_then(|v| v.as_f64());
         let explicit_recover_valleys = args.get("recover_valleys").and_then(|v| v.as_bool());
 
@@ -1836,7 +1841,7 @@ mod proof_export_tests {
     }
 
     #[test]
-    fn trace_quality_defaults_to_smooth_180_and_aligns_font_metrics() {
+    fn trace_quality_defaults_to_regular_and_honors_smooth_and_metrics() {
         use super::resolve_trace_quality;
         use runebender::font::standard::{DesignStandard, DesignStyle};
         use runebender::formats::image_trace::{TraceModeChoice, TraceProfile};
@@ -1845,25 +1850,38 @@ mod proof_export_tests {
             TraceProfile::Wild,
             true,
             DesignStandard::FontGarden,
-            DesignStyle::Organic,
+            None,
             None,
             None,
             None,
             Some(560.0),
             Some(768.0),
         );
-        assert_eq!(specimen.mode, TraceModeChoice::Organic);
+        assert_eq!(specimen.mode, TraceModeChoice::Default);
         assert_eq!(specimen.standard, DesignStandard::FontGarden);
-        assert_eq!(specimen.smooth_keep_corner_deg, 180.0);
         assert!(!specimen.recover_valleys);
         assert_eq!(specimen.target_x_height, Some(560.0));
         assert_eq!(specimen.target_cap_height, Some(768.0));
+
+        let smooth_specimen = resolve_trace_quality(
+            TraceProfile::Wild,
+            true,
+            DesignStandard::FontGarden,
+            Some(DesignStyle::Organic),
+            None,
+            None,
+            None,
+            Some(560.0),
+            Some(768.0),
+        );
+        assert_eq!(smooth_specimen.mode, TraceModeChoice::Organic);
+        assert_eq!(smooth_specimen.smooth_keep_corner_deg, 180.0);
 
         let geometric = resolve_trace_quality(
             TraceProfile::Wild,
             true,
             DesignStandard::FontGarden,
-            DesignStyle::Geometric,
+            Some(DesignStyle::Geometric),
             None,
             None,
             None,
@@ -1877,7 +1895,7 @@ mod proof_export_tests {
             TraceProfile::Clean,
             false,
             DesignStandard::GoogleFonts,
-            DesignStyle::Organic,
+            None,
             Some(TraceModeChoice::Organic),
             None,
             None,
@@ -1893,7 +1911,7 @@ mod proof_export_tests {
             TraceProfile::Photo,
             true,
             DesignStandard::FontGarden,
-            DesignStyle::Organic,
+            Some(DesignStyle::Organic),
             None,
             Some(95.0),
             Some(true),

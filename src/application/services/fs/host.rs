@@ -504,6 +504,7 @@ impl Workspace {
             modified,
             untitled: false,
             standard,
+            specimen_trace_mode: crate::application::state::workspace::SpecimenTraceMode::Auto,
             dropped_specimen: None,
             specimen_intake: None,
             source_roots,

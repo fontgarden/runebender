@@ -114,6 +114,9 @@ impl Entry {
         use AppAction as A;
         match self.action {
             A::Standard(_) => Some("Design Standard"),
+            A::TraceImage | A::TraceImageSmooth | A::TraceImageSmoothG2 | A::TraceImageLine => {
+                Some("Trace Image")
+            }
             A::MetaballsToCubic | A::MetaballsToHyperbezier | A::FontMetaballsToCubic => {
                 Some("Metaballs")
             }
@@ -247,7 +250,12 @@ impl Entry {
             A::DuplicateGlyph | A::RemoveGlyph | A::BakeMasks | A::ExportGlyphSvg => {
                 app.selected.is_some()
             }
-            A::TraceImage | A::PlaceImage | A::ImportSvg => editor,
+            A::TraceImage
+            | A::TraceImageSmooth
+            | A::TraceImageSmoothG2
+            | A::TraceImageLine
+            | A::PlaceImage
+            | A::ImportSvg => editor,
             A::BoldenWithModel => editor && app.ai_tools.ai.job.is_none(),
             A::RemoveImage => editor && app.session.has_image(),
             A::Reinterpolate => app.selected.is_some() && app.font.master_count() > 1,
@@ -396,7 +404,10 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("Glyph", "Compose from Anchors", None, A::ComposeFromAnchors),
         item("Glyph", "Bake Masks", None, A::BakeMasks),
         item("Glyph", "Export Glyph as SVG", None, A::ExportGlyphSvg),
-        item("Glyph", "Trace Image…", None, A::TraceImage),
+        item("Glyph", "Regular…", None, A::TraceImage),
+        item("Glyph", "Smooth…", None, A::TraceImageSmooth),
+        item("Glyph", "Smooth (G2)…", None, A::TraceImageSmoothG2),
+        item("Glyph", "Line Only…", None, A::TraceImageLine),
         item("Glyph", "Bolden With Model…", None, A::BoldenWithModel),
         item("Glyph", "Place Image…", None, A::PlaceImage),
         item("Glyph", "Import SVG…", None, A::ImportSvg),

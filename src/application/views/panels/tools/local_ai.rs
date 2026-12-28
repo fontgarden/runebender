@@ -64,6 +64,7 @@ fn specimen_section(app: &Workspace) -> Option<Group> {
         ));
     }
     kv_rows.push(("Standard".into(), app.standard.name().into()));
+    kv_rows.push(("Trace Mode".into(), app.specimen_trace_mode.label().into()));
 
     let mut rows = vec![
         Row::Status {
@@ -71,6 +72,11 @@ fn specimen_section(app: &Workspace) -> Option<Group> {
             fraction: Some(progress_fraction),
         },
         Row::KeyValue(kv_rows),
+        Row::Choice {
+            options: vec!["Auto".into(), "Regular".into(), "Smooth".into()],
+            chosen: app.specimen_trace_mode.index(),
+            on_pick: Arc::new(Workspace::set_specimen_trace_mode),
+        },
     ];
     if let Some(sample) = intake
         .map(|state| state.live_sample_chars.as_str())

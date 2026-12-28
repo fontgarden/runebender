@@ -796,6 +796,7 @@ impl Workspace {
                 "width_px": specimen.width_px,
                 "height_px": specimen.height_px,
                 "sha256": specimen.sha256,
+                "trace_mode": self.specimen_trace_mode.as_str(),
             })
         });
         let connected_client = self.connected_ai.as_ref().map(|ai| {
@@ -810,6 +811,7 @@ impl Workspace {
             "recent_actions":self.ui_actions,
             "preview":preview,
             "dropped_specimen":dropped_specimen,
+            "specimen_trace_mode":self.specimen_trace_mode.as_str(),
             "connected_client":connected_client,
             "brush":{
                 "ink_present":ink_present,

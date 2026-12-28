@@ -303,10 +303,10 @@ struct TraceExtraArgs {
     /// Design standard governing metrics and coordinate grid: `font-garden` or `google-fonts`.
     #[arg(long, default_value = "font-garden")]
     standard: String,
-    /// Orthogonal design style: `organic`, `geometric`, `chamfered`, or `monoline`.
-    #[arg(long, default_value = "organic")]
-    design_style: String,
-    /// Curve topology mode: `default`, `organic`, `balanced`, `smooth-g2`, or `line-only`.
+    /// Optional outline design style: `organic`, `geometric`, `chamfered`, or `monoline`.
+    #[arg(long)]
+    design_style: Option<String>,
+    /// Curve topology mode: `default`/`regular`, `smooth`/`organic`, `balanced`, `smooth-g2`, or `line`/`line-only`.
     #[arg(long)]
     trace_mode: Option<String>,
     /// Minimum turn angle in degrees that keeps a sharp corner in `organic` or `balanced` trace mode.
@@ -677,8 +677,12 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     let profile = TraceProfile::from_name(profile_raw).map_err(CliError::usage)?;
     let standard: runebender::font::standard::DesignStandard =
         extra.standard.parse().map_err(CliError::usage)?;
-    let design_style: runebender::font::standard::DesignStyle =
-        extra.design_style.parse().map_err(CliError::usage)?;
+    let design_style: Option<runebender::font::standard::DesignStyle> = extra
+        .design_style
+        .as_deref()
+        .map(str::parse::<runebender::font::standard::DesignStyle>)
+        .transpose()
+        .map_err(CliError::usage)?;
     let filter_colored_guides = !extra.keep_colored_guides;
     let project = extra.font.as_deref().map(open_project).transpose()?;
     let source = SourceId(extra.source);
@@ -724,12 +728,18 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
 
     let resolve_quality = |is_specimen: bool| -> TraceQualityOptions {
         let mut quality = if is_specimen {
-            TraceQualityOptions::for_standard_and_style(standard, design_style, true)
+            let mut q = TraceQualityOptions::specimen_default();
+            q.standard = standard;
+            q.allow_off_grid_handles = standard.spec().grid.allow_off_grid_handles;
+            if let Some(style) = design_style {
+                q.apply_design_style(style);
+            }
+            q
         } else {
             let mut q = TraceQualityOptions::legacy_for_profile(profile);
             q.standard = standard;
-            if design_style != runebender::font::standard::DesignStyle::Organic {
-                q.apply_design_style(design_style);
+            if let Some(style) = design_style {
+                q.apply_design_style(style);
             }
             q
         };
@@ -1039,7 +1049,7 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
             "ok": true,
             "mode": args.mode,
             "standard": standard.id(),
-            "design_style": design_style.id(),
+            "design_style": design_style.map(runebender::font::standard::DesignStyle::id),
             "profile": profile.name().to_ascii_lowercase(),
             "trace_mode": used_quality.mode.name(),
             "recover_valleys": used_quality.recover_valleys,

@@ -253,6 +253,56 @@ impl std::fmt::Debug for SpecimenPreviewImage {
 }
 
 /// A raster specimen image dropped onto the Welcome screen or Glyph Grid.
+/// Curve-mode preference shown in the Specimen panel and exposed to AI clients.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SpecimenTraceMode {
+    /// Let the AI client visually classify the specimen (`default` vs. `smooth`) in Stage 1.
+    #[default]
+    Auto,
+    /// Regular `img2bez` mode: corners, straight lines, and curves as detected.
+    Regular,
+    /// Smooth-only `img2bez` mode: all on-curve points smooth, all segments cubic curves.
+    Smooth,
+}
+
+impl SpecimenTraceMode {
+    /// Wire value surfaced in `editor_context` and `trace_image_proposal`.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Regular => "default",
+            Self::Smooth => "smooth",
+        }
+    }
+
+    /// Short human label for the Specimen panel and copied prompts.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Regular => "Regular",
+            Self::Smooth => "Smooth",
+        }
+    }
+
+    /// Index into the 3-way segmented control (`Auto`, `Regular`, `Smooth`).
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Auto => 0,
+            Self::Regular => 1,
+            Self::Smooth => 2,
+        }
+    }
+
+    /// Construct from the segmented control index.
+    pub(crate) const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Regular,
+            2 => Self::Smooth,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct DroppedSpecimen {
     pub(crate) path: std::path::PathBuf,
@@ -1015,6 +1065,8 @@ pub(crate) struct Workspace {
     pub(crate) untitled: bool,
     /// Active font design standard (`Font.Garden` or `Google Fonts`).
     pub(crate) standard: runebender::font::standard::DesignStandard,
+    /// Curve-mode preference for specimen builds (`Auto`, `Regular`, or `Smooth`).
+    pub(crate) specimen_trace_mode: SpecimenTraceMode,
     /// A raster specimen dropped onto the Welcome screen or Glyph Grid for `specimen-to-font`.
     pub(crate) dropped_specimen: Option<DroppedSpecimen>,
     /// Live pre-scan, progress bar, and grid-spotlight cascade state for specimen builds.
@@ -1303,21 +1355,36 @@ impl Workspace {
         Ok(())
     }
 
+    /// Update the specimen panel's trace-mode preference (`Auto`, `Regular`, or `Smooth`).
+    pub(crate) fn set_specimen_trace_mode(&mut self, index: usize) {
+        self.specimen_trace_mode = SpecimenTraceMode::from_index(index);
+        self.note = format!("Specimen trace mode: {}", self.specimen_trace_mode.label());
+    }
+
     /// Copy a ready-to-paste `/specimen-to-font` prompt to the system clipboard.
     pub(crate) fn copy_specimen_ai_prompt(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use copypasta::ClipboardProvider as _;
 
+            let trace_mode_line = match self.specimen_trace_mode {
+                SpecimenTraceMode::Auto => {
+                    "Trace mode: auto (classify specimen as default/regular or smooth in Stage 1)."
+                }
+                SpecimenTraceMode::Regular => {
+                    "Trace mode: default (Regular — preserve corners, straight lines, and curves)."
+                }
+                SpecimenTraceMode::Smooth => "Trace mode: smooth (all-smooth organic curves).",
+            };
             let prompt = if let Some(specimen) = &self.dropped_specimen {
                 format!(
-                    "/specimen-to-font {}\nTarget design standard: {}. Stream glyphs live via specimen_populate with stage updates and expected_total.",
+                    "/specimen-to-font {}\nTarget design standard: {}. {trace_mode_line} Stream glyphs live via specimen_populate with stage updates and expected_total.",
                     specimen.path.display(),
                     self.standard.name(),
                 )
             } else {
                 format!(
-                    "/specimen-to-font\nTarget design standard: {}. Stream glyphs live via specimen_populate with stage updates and expected_total.",
+                    "/specimen-to-font\nTarget design standard: {}. {trace_mode_line} Stream glyphs live via specimen_populate with stage updates and expected_total.",
                     self.standard.name(),
                 )
             };

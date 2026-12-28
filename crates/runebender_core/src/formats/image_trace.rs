@@ -190,6 +190,8 @@ pub struct TraceConfig {
     pub lsb: f64,
     /// Trace dark ink on light ground (`false`) or inverted (`true`).
     pub invert: bool,
+    /// Output shape constraint (`default`, `smooth`, `smooth-g2`, or `line-only`).
+    pub mode: TraceModeChoice,
 }
 
 impl Default for TraceConfig {
@@ -201,6 +203,7 @@ impl Default for TraceConfig {
             advance: 600.0,
             lsb: 64.0,
             invert: false,
+            mode: TraceModeChoice::Default,
         }
     }
 }
@@ -219,6 +222,7 @@ pub fn trace_image(
     opts.verbose = false;
     opts.em_height = config.target_height.max(1.0);
     opts.invert = config.invert;
+    opts.mode = config.mode.to_img2bez();
 
     let mut metrics =
         img2bez::FontMetrics::from_target_height(config.target_height.max(1.0), config.y_offset);
@@ -522,6 +526,8 @@ pub struct PlacedTraceOptions {
     pub threshold: Option<u8>,
     /// Land every point on the editor's dot grid instead of the finer design grid.
     pub dot_grid: bool,
+    /// Output shape constraint (`default`, `smooth`, `smooth-g2`, or `line-only`).
+    pub mode: TraceModeChoice,
 }
 
 /// The largest image a placed trace accepts, in pixels.
@@ -580,6 +586,7 @@ fn placed_contours(
     });
     trace.verbose = false;
     trace.invert = options.invert;
+    trace.mode = options.mode.to_img2bez();
     if let Some(threshold) = options.threshold {
         trace.threshold = img2bez::ThresholdMethod::Fixed(threshold);
     }
@@ -890,9 +897,9 @@ impl Default for ContactSheetTraceOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TraceModeChoice {
     /// Normal corners, straight lines, and curves.
+    #[default]
     Default,
     /// Smooth organic curves with sharp-corner preservation and G2 fairing.
-    #[default]
     Organic,
     /// Balanced structural corners and straight H/V stems paired with G2 curve fairing.
     Balanced,
@@ -917,21 +924,21 @@ impl TraceModeChoice {
     /// Parse a case-insensitive trace mode name.
     pub fn from_name(name: &str) -> Result<Self, String> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "default" => Ok(Self::Default),
+            "default" | "regular" => Ok(Self::Default),
             "organic" | "smooth" => Ok(Self::Organic),
             "balanced" | "geometric" => Ok(Self::Balanced),
             "smooth-g2" | "smooth_g2" | "g2" => Ok(Self::SmoothG2),
-            "line-only" | "line_only" => Ok(Self::LineOnly),
+            "line" | "line-only" | "line_only" => Ok(Self::LineOnly),
             other => Err(format!(
-                "unknown trace mode '{other}'; expected default, organic, balanced, smooth-g2, or line-only"
+                "unknown trace mode '{other}'; expected default, regular, smooth, organic, balanced, smooth-g2, or line-only"
             )),
         }
     }
 
     fn to_img2bez(self) -> img2bez::TraceMode {
         match self {
-            Self::Default => img2bez::TraceMode::Default,
-            Self::Organic | Self::Balanced => img2bez::TraceMode::Smooth,
+            Self::Default | Self::Balanced => img2bez::TraceMode::Default,
+            Self::Organic => img2bez::TraceMode::Smooth,
             Self::SmoothG2 => img2bez::TraceMode::SmoothG2,
             Self::LineOnly => img2bez::TraceMode::LineOnly,
         }
@@ -975,7 +982,7 @@ pub struct TraceQualityOptions {
 impl Default for TraceQualityOptions {
     fn default() -> Self {
         Self {
-            mode: TraceModeChoice::Organic,
+            mode: TraceModeChoice::Default,
             smooth_keep_corner_deg: 180.0,
             recover_valleys: false,
             allow_off_grid_handles: false,
@@ -1005,9 +1012,13 @@ impl TraceQualityOptions {
     }
 
     /// Default quality settings tuned for cropped historical or printed specimens.
+    ///
+    /// Uses [`TraceModeChoice::Default`] (corners, straight lines, and curves as detected) so
+    /// grotesks, serifs, slabs, and geometric specimens keep crisp stems and corners unless
+    /// smooth/organic tracing is explicitly chosen.
     pub fn specimen_default() -> Self {
         Self {
-            mode: TraceModeChoice::Organic,
+            mode: TraceModeChoice::Default,
             smooth_keep_corner_deg: 180.0,
             recover_valleys: false,
             allow_off_grid_handles: false,
@@ -6267,6 +6278,7 @@ mod draft_tests {
                 lsb: 50.0,
                 rsb: 50.0,
                 quality: TraceQualityOptions {
+                    mode: TraceModeChoice::Organic,
                     recover_valleys: true,
                     ..TraceQualityOptions::specimen_default()
                 },
@@ -6428,6 +6440,7 @@ mod draft_tests {
             .expect("encode U png");
 
         let mut quality = TraceQualityOptions::specimen_default();
+        quality.mode = TraceModeChoice::Organic;
         quality.target_x_height = Some(528.0);
         quality.target_cap_height = Some(720.0);
         let u_draft = trace_specimen_crop_draft(
@@ -6739,7 +6752,10 @@ mod draft_tests {
                 profile: TraceProfile::Clean,
                 ..Default::default()
             },
-            TraceQualityOptions::specimen_default(),
+            TraceQualityOptions {
+                mode: TraceModeChoice::Organic,
+                ..TraceQualityOptions::specimen_default()
+            },
         )
         .expect("trace H crotch");
 
@@ -6945,6 +6961,10 @@ mod draft_tests {
                 crop_px: [0, 0, 96, 104],
                 pixel_baseline_y_in_sheet: 96.0,
                 px_per_upm: 88.0 / 768.0,
+                quality: TraceQualityOptions {
+                    mode: TraceModeChoice::Organic,
+                    ..TraceQualityOptions::specimen_default()
+                },
                 ..Default::default()
             },
         )
@@ -7045,6 +7065,10 @@ mod draft_tests {
                 px_per_upm: 0.125,
                 lsb: 48.0,
                 rsb: 48.0,
+                quality: TraceQualityOptions {
+                    mode: TraceModeChoice::Organic,
+                    ..TraceQualityOptions::specimen_default()
+                },
                 ..Default::default()
             },
         )

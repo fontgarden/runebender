@@ -19,13 +19,17 @@ Never overwrite green or yellow designer-graded glyphs, never overwrite non-purp
 2. Call `editor_context` (reading `diagnostics.dropped_specimen` or the explicit specimen path), `project_info`, `font_info`, and `design_context` to record `document_epoch`, stable source id, and family rules.
 3. Immediately call `specimen_populate` (`glyphs: []`, `stage: "Inspecting specimen & calibrating metrics…"`, `authorization: "user-approved"`) so Runebender's live progress bar lights up right away.
 
-## 1. Stage 1 — Input Specimen Crop & Metric Calibration
+## 1. Stage 1 — Input Specimen Crop, Trace Mode & Metric Calibration
 
 1. Do not segment the entire specimen sheet up front in silence.
-2. Transcribe the visible text lines, estimate `expected_total`, and calibrate `px_per_upm` and each line's baseline.
-3. Push `family_name`, `style_name`, vertical metrics, `expected_total`, and `stage: "Calibrating specimen crops & hero glyphs…"` with `specimen_populate` (`glyphs: []`, `authorization: "user-approved"`).
-4. Crop each target glyph cleanly with `crop_px` and mask neighboring letter bleed via `sibling_boxes_px`.
-5. Always preserve the raw specimen crop image as the ground-truth reference for Stage 4 visual verification so proportions, counters, eyelets, and optical quirks never drift from the original source.
+2. Read `diagnostics.specimen_trace_mode` (or `diagnostics.dropped_specimen.trace_mode`) from `editor_context`:
+   - If `"default"` (`Regular`), lock `trace_mode: "default"` to preserve sharp corners, straight stems, and curves.
+   - If `"smooth"` (`Smooth`), lock `trace_mode: "smooth"` for all-smooth organic curves.
+   - If `"auto"` (or omitted), visually inspect the specimen image and classify it: choose `"default"` for sans/grotesk, serif, slab, geometric, or monospaced faces with sharp corners and straight stems, or `"smooth"` for organic, Art Nouveau, brush, or rounded display faces, and announce your choice in the stage message.
+3. Transcribe the visible text lines, estimate `expected_total`, and calibrate `px_per_upm` and each line's baseline.
+4. Push `family_name`, `style_name`, vertical metrics, `expected_total`, and `stage: "Calibrating specimen crops & hero glyphs…"` with `specimen_populate` (`glyphs: []`, `authorization: "user-approved"`).
+5. Crop each target glyph cleanly with `crop_px` and mask neighboring letter bleed via `sibling_boxes_px`.
+6. Always preserve the raw specimen crop image as the ground-truth reference for Stage 4 visual verification so proportions, counters, eyelets, and optical quirks never drift from the original source.
 
 ## 2. Stage 2 — Nano Banana Cleaned-Up High-Res Image
 
@@ -35,7 +39,7 @@ Never overwrite green or yellow designer-graded glyphs, never overwrite non-purp
 
 ## 3. Stage 3 — Procedural `img2bez` Trace
 
-1. Trace each glyph through native `img2bez` via `trace_image_proposal` (`mode: "specimen"`, `profile: "photo"`, `crop_px`, `sibling_boxes_px`, `baseline_y_px`, `px_per_upm`, `trace_mode: "organic"`, `populate: true`, `authorization: "user-approved"`), passing `restored_image_path` (CLI `--restored-image`) whenever a Nano Banana cleaned-up image was produced.
+1. Trace each glyph through native `img2bez` via `trace_image_proposal` (`mode: "specimen"`, `profile: "photo"`, `crop_px`, `sibling_boxes_px`, `baseline_y_px`, `px_per_upm`, `trace_mode: "<default|smooth>"` from Stage 1, `populate: true`, `authorization: "user-approved"`), passing `restored_image_path` (CLI `--restored-image`) whenever a Nano Banana cleaned-up image was produced.
 2. Always use `profile: "photo"` (CLI `--profile photo`) on Nano Banana diffusion renders as well as scanned crops so Runebender's resolution-aware de-wobble `pre_blur` filters out `2–4 px` AI diffusion ripples before iso-contour fitting while automatically rescuing any tiny interior eyelet counters lost to blur.
 3. Stream 3–4 structural hero glyphs (`H`, `O`, `n`/`u`, `o`) first so the designer sees letters appear live within seconds, then stream remaining observed lines in micro-waves of `4–6` glyphs with descriptive `stage` updates.
 4. Opt into `recover_valleys: true` only for stubborn 1.5 px ink-bled apertures on raw scans.
