@@ -208,8 +208,14 @@ try {
 
     # A real window remains a separate gate from the CPU rendering path above.
     $diagnostics.executableSha256 = (Get-FileHash $exe -Algorithm SHA256).Hash
-    $app = Start-Process -FilePath $exe -ArgumentList "`"$font`"" -PassThru -NoNewWindow `
-        -RedirectStandardOutput "$scratch/window.stdout.txt" -RedirectStandardError "$scratch/window.stderr.txt"
+    $previousFrameTimes = $env:RUNEBENDER_FRAME_TIMES
+    try {
+        $env:RUNEBENDER_FRAME_TIMES = "$scratch/frames.log"
+        $app = Start-Process -FilePath $exe -ArgumentList "`"$font`"" -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$scratch/window.stdout.txt" -RedirectStandardError "$scratch/window.stderr.txt"
+    } finally {
+        $env:RUNEBENDER_FRAME_TIMES = $previousFrameTimes
+    }
     # Retain the process handle so ExitCode survives a fast crash.
     [void]$app.Handle
     $diagnostics.processId = $app.Id
@@ -231,6 +237,13 @@ try {
         if (!$app.CloseMainWindow()) { throw 'Window refused the close request' }
         if (!$app.WaitForExit(15000)) { throw 'Window did not close cleanly' }
         if ($app.ExitCode -ne 0) { throw "Native application failed: $($app.ExitCode)" }
+        # A window handle can appear before the first redraw, and a render error can leave it blank.
+        $frames = Get-Content -LiteralPath "$scratch/frames.log" -Raw
+        $diagnostics.redrewWindow = $frames -match '(?m)^\s*[\d.]+ s\s+frames\s+[1-9]\d*\b'
+        if (!$diagnostics.redrewWindow) { throw 'No native window redraw completed' }
+        if (Select-String -LiteralPath "$scratch/window.stderr.txt" -SimpleMatch "Couldn't render Masonry content") {
+            throw 'Masonry failed to render a native frame'
+        }
     } finally {
         $app.Refresh()
         $forced = !$app.HasExited

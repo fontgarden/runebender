@@ -11,7 +11,7 @@ categories = ["graphics", "text-editors"]
 publish = false
 
 [workspace]
-members = ["crates/nufo", "crates/runebender_core", "crates/runebender_editor"]
+members = ["crates/masonry_imaging", "crates/nufo", "crates/runebender_core", "crates/runebender_editor"]
 
 [workspace.dependencies]
 # Font sources and interchange
@@ -147,6 +147,11 @@ proptest.workspace = true
 syn = { version = "2.0.119", features = ["full", "visit"] }
 tempfile.workspace = true
 write-fonts.workspace = true
+
+# Let Windows software adapters draw without compiling Vello compute shaders on WARP.
+# Remove this adapter when Masonry accepts a custom renderer in the window host.
+[patch."https://github.com/eliheuer/xilem"]
+masonry_imaging = { path = "crates/masonry_imaging" }
 
 [patch.crates-io]
 # Metal/wgpu still require block 0.1.6. This reviewed fork replaces its uninhabited
