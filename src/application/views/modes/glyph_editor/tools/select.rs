@@ -36,28 +36,30 @@ pub(in super::super) fn press(
     }
     // Sidebearing lines (only when not near a point).
     let affine = editor.glyph_affine();
-    let tunni = (editor.tool == Tool::Select
-        && editor.hit_point(at).is_none()
-        && editor.hit_part_point(at).is_none())
-    .then(|| editor.hit_tunni_midpoint(at))
-    .flatten();
-    let segment = (editor.tool == Tool::Select
-        && editor.hit_point(at).is_none()
-        && editor.hit_part_point(at).is_none())
-    .then(|| {
-        runebender::outline::segment_ops::nearest_ordinary_layer_segment_with_t(
-            editor.session.current_layer()?,
-            editor.screen_to_glyph_design(at),
-            HIT_RADIUS_PX / editor.session.viewport.zoom,
-        )
-    })
-    .flatten();
+    let hit_point = editor.hit_point(at);
+    let hit_part = if hit_point.is_none() {
+        editor.hit_part_point(at)
+    } else {
+        None
+    };
+    let tunni = (editor.tool == Tool::Select && hit_point.is_none() && hit_part.is_none())
+        .then(|| editor.hit_tunni_midpoint(at))
+        .flatten();
+    let segment = (editor.tool == Tool::Select && hit_point.is_none() && hit_part.is_none())
+        .then(|| {
+            runebender::outline::segment_ops::nearest_ordinary_layer_segment_with_t(
+                editor.session.current_layer()?,
+                editor.screen_to_glyph_design(at),
+                HIT_RADIUS_PX / editor.session.viewport.zoom,
+            )
+        })
+        .flatten();
     let adv_x = (affine * Point::new(editor.session.advance(), 0.0)).x;
     let lsb_x = (affine * Point::new(0.0, 0.0)).x;
     if segment.is_none()
         && tunni.is_none()
-        && editor.hit_point(at).is_none()
-        && editor.hit_part_point(at).is_none()
+        && hit_point.is_none()
+        && hit_part.is_none()
         && !editor.session.neural
         && editor.session.host.is_none()
     {
@@ -126,7 +128,7 @@ pub(in super::super) fn press(
         ctx.request_render();
         return;
     }
-    if editor.tool == Tool::Select && state.modifiers.alt() && editor.hit_point(at).is_none() {
+    if editor.tool == Tool::Select && state.modifiers.alt() && hit_point.is_none() {
         let position = editor.screen_to_glyph_design(at);
         let radius = HIT_RADIUS_PX / editor.session.viewport.zoom;
         let changed = if shift {
@@ -139,8 +141,8 @@ pub(in super::super) fn press(
             return;
         }
     }
-    if editor.hit_point(at).is_none()
-        && let Some((owner, point)) = editor.hit_part_point(at)
+    if hit_point.is_none()
+        && let Some((owner, point)) = hit_part
     {
         ctx.submit_action::<EditorEvent>(EditorEvent::EnterPart {
             owner,
@@ -149,7 +151,7 @@ pub(in super::super) fn press(
         editor.drag = Drag::Enter { start: at };
         return;
     }
-    match editor.hit_point(at) {
+    match hit_point {
         // A double click on an on-curve point switches it between corner
         // and smooth, as in Glyphs.
         Some(id) if state.count >= 2 && editor.session.toggle_smooth(id) => {
@@ -331,7 +333,13 @@ pub(in super::super) fn drag(
                     .session
                     .point_drag_anchor(start_design)
                     .unwrap_or(start_design);
-                let targets = editor.smart_snap_targets();
+                if editor.drag_snap_targets.is_none() {
+                    editor.drag_snap_targets = Some(editor.smart_snap_targets());
+                }
+                let targets = editor
+                    .drag_snap_targets
+                    .as_ref()
+                    .expect("drag snap targets initialized");
                 let tolerance = 6.0 / editor.session.viewport.zoom.max(1e-6);
                 if shift {
                     // Keep the Shift-locked axis intact while allowing snaps along that axis.
@@ -340,7 +348,7 @@ pub(in super::super) fn drag(
                     if lock_x_only || lock_y_only {
                         let (snapped, candidate_guides) =
                             runebender::outline::point_ops::smart_snap_delta(
-                                anchor, delta, &targets, tolerance,
+                                anchor, delta, targets, tolerance,
                             );
                         if lock_x_only {
                             delta.x = snapped.x;
@@ -359,7 +367,7 @@ pub(in super::super) fn drag(
                 } else {
                     let (snapped, candidate_guides) =
                         runebender::outline::point_ops::smart_snap_delta(
-                            anchor, delta, &targets, tolerance,
+                            anchor, delta, targets, tolerance,
                         );
                     delta = snapped;
                     guides = candidate_guides;
@@ -370,6 +378,9 @@ pub(in super::super) fn drag(
             let total = (delta.x, delta.y);
             // Option moves on-curve points without their handles.
             if editor.session.drag_points_to(total, alt) {
+                if editor.view.maintain_g2 {
+                    editor.session.constrain_point_drag();
+                }
                 // Selected anchors move with the points, and marks in the line follow them.
                 editor.follow_gesture();
                 ctx.request_render();
@@ -397,7 +408,6 @@ pub(in super::super) fn drag(
                 .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
             {
                 editor.follow_gesture();
-                ctx.submit_action::<EditorEvent>(EditorEvent::Selection);
                 ctx.request_render();
             }
         }
@@ -428,7 +438,6 @@ pub(in super::super) fn drag(
                 .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
             {
                 editor.follow_gesture();
-                ctx.submit_action::<EditorEvent>(EditorEvent::Selection);
                 ctx.request_render();
             }
         }
@@ -462,6 +471,7 @@ pub(in super::super) fn release(
             }
             editor.drag = Drag::None;
             editor.snap_guides.clear();
+            editor.drag_snap_targets = None;
             editor.end_gesture(cancelled);
             editor.emit(ctx, !cancelled);
         }

@@ -17,6 +17,96 @@ pub(super) fn push_grid_dot(marks: &mut kurbo::BezPath, at: Point, diameter: f64
 /// the canvas size, and how often a dot is left out for the coarser level.
 pub(super) type GridDotsKey = (u64, u64, u64, u64, u64, i64);
 
+/// Cached design-grid dot layer: a repeating supersampled tile at normal/medium zooms,
+/// falling back to a `BezPath` at extreme zooms where only a few dots fit on screen.
+pub(super) enum GridDotsCache {
+    Tile {
+        key: (u64, u64, u64, i64, [u8; 4]),
+        image: ImageData,
+        scale_x: f64,
+        scale_y: f64,
+    },
+    Path {
+        key: GridDotsKey,
+        field: kurbo::BezPath,
+    },
+}
+
+/// Rasterize one repeating tile of round anti-aliased grid dots so dense dot grids paint as
+/// a single textured fill instead of tens of thousands of cubic Bezier curves.
+///
+/// Returns `None` when a single repeat period exceeds 256 logical pixels (extreme zoom, where
+/// only a handful of dots are visible and the vector path is cheaper).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "tile dimensions and alpha channels are explicitly clamped to non-negative bounds"
+)]
+pub(super) fn grid_dots_tile(
+    period_x: f64,
+    period_y: f64,
+    diameter: f64,
+    skip_every: i64,
+    color: xilem::Color,
+) -> Option<(ImageData, f64, f64)> {
+    let repeat_cells = skip_every.max(1);
+    let repeat = repeat_cells as f64;
+    let repeat_x = period_x * repeat;
+    let repeat_y = period_y * repeat;
+    if !(1.0..=256.0).contains(&repeat_x) || !(1.0..=256.0).contains(&repeat_y) {
+        return None;
+    }
+    let tw = (repeat_x * 2.0).round().clamp(4.0, 512.0) as u32;
+    let th = (repeat_y * 2.0).round().clamp(4.0, 512.0) as u32;
+    let scale_x = repeat_x / f64::from(tw);
+    let scale_y = repeat_y / f64::from(th);
+    let rx = (diameter * 0.5) / scale_x;
+    let ry = (diameter * 0.5) / scale_y;
+    let rgba = color.to_rgba8();
+    let mut pixels = vec![0_u8; (tw as usize) * (th as usize) * 4];
+    for col in 0..repeat_cells {
+        for row in 0..repeat_cells {
+            if skip_every > 0 && col == 0 && row == 0 {
+                continue;
+            }
+            // Shift by half a cell so no dot ever straddles the tile boundary.
+            let cx = ((col as f64 + 0.5) / repeat) * f64::from(tw);
+            let cy = ((row as f64 + 0.5) / repeat) * f64::from(th);
+            let x0 = (cx - rx - 1.5).floor().max(0.0) as u32;
+            let x1 = (cx + rx + 1.5).ceil().min(f64::from(tw)) as u32;
+            let y0 = (cy - ry - 1.5).floor().max(0.0) as u32;
+            let y1 = (cy + ry + 1.5).ceil().min(f64::from(th)) as u32;
+            let radius = rx.max(ry).max(1e-6);
+            for py in y0..y1 {
+                let dy = (f64::from(py) + 0.5 - cy) * (radius / ry.max(1e-6));
+                for px in x0..x1 {
+                    let dx = (f64::from(px) + 0.5 - cx) * (radius / rx.max(1e-6));
+                    let dist = dx.hypot(dy);
+                    let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let idx = ((py as usize) * (tw as usize) + (px as usize)) * 4;
+                        let alpha = (f64::from(rgba.a) * cov).round().clamp(0.0, 255.0) as u8;
+                        if alpha > pixels[idx + 3] {
+                            pixels[idx] = rgba.r;
+                            pixels[idx + 1] = rgba.g;
+                            pixels[idx + 2] = rgba.b;
+                            pixels[idx + 3] = alpha;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let image = ImageData {
+        data: Blob::new(Arc::new(pixels)),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::Alpha,
+        width: tw,
+        height: th,
+    };
+    Some((image, scale_x, scale_y))
+}
+
 /// A field of grid dots that covers a `width` by `height` canvas at any pan offset.
 ///
 /// Dots sit every `period_x` by `period_y` pixels from the origin. With `skip_every` above
@@ -112,6 +202,7 @@ pub(super) enum GridWindow {
 }
 
 /// Build the part of one design-grid level visible through a point marker.
+#[cfg(test)]
 pub(super) fn point_grid_marks(
     affine: Affine,
     center: Point,
@@ -121,7 +212,29 @@ pub(super) fn point_grid_marks(
     dot_size: f64,
     grid_lines: bool,
 ) -> kurbo::BezPath {
-    let inv = affine.inverse();
+    point_grid_marks_with_inv(
+        affine,
+        affine.inverse(),
+        center,
+        radius,
+        window,
+        spacing,
+        dot_size,
+        grid_lines,
+    )
+}
+
+/// Same as [`point_grid_marks`], reusing a precomputed inverse transform across markers.
+pub(super) fn point_grid_marks_with_inv(
+    affine: Affine,
+    inv: Affine,
+    center: Point,
+    radius: f64,
+    window: GridWindow,
+    spacing: f64,
+    dot_size: f64,
+    grid_lines: bool,
+) -> kurbo::BezPath {
     let a = (inv * Point::new(center.x - radius, center.y)).x;
     let b = (inv * Point::new(center.x + radius, center.y)).x;
     let (lo_x, hi_x) = (a.min(b), a.max(b));

@@ -94,17 +94,21 @@ impl EditorWidget {
         // Editing affordances only render on a master. Off a master the view
         // shows the read-only interpolated instance instead (web/Glyphs
         // behavior): swap the outline, don't ghost it behind an editable one.
-        if self.interp.is_none() {
+        let ink_bounds = if self.interp.is_none() {
             self.paint_composite_parts(painter, &pal, affine);
-            self.paint_outline(painter, &pal, affine);
+            let bounds = self.paint_outline(painter, &pal, affine);
             self.paint_points(painter, &pal, affine);
             self.paint_pen_previews(painter, &pal, affine);
             self.paint_anchors(painter, &pal, affine);
+            bounds
         } else if let Some(interp) = &self.interp {
             self.paint_instance(painter, &pal, affine, interp);
-        }
+            None
+        } else {
+            None
+        };
         self.paint_tool_overlays(painter, &pal, affine);
-        self.paint_metrics(painter);
+        self.paint_metrics(painter, ink_bounds);
     }
 
     /// Paint the filled design alone, for the preview that Space shows.
@@ -313,7 +317,7 @@ impl EditorWidget {
                 let left = view_affine * Point::new(caret.x - half_width, caret.y);
                 let right = view_affine * Point::new(caret.x + half_width, caret.y);
                 painter.stroke(Line::new(left, right), &rule, cursor).draw();
-                self.paint_metrics(painter);
+                self.paint_metrics(painter, None);
                 return false;
             }
             let top = view_affine * Point::new(caret.x, caret.y + sort_top);
@@ -341,11 +345,11 @@ impl EditorWidget {
             bottom_cap.close_path();
             painter.fill(&bottom_cap, cursor).draw();
 
-            self.paint_metrics(painter);
+            self.paint_metrics(painter, None);
             return false;
         }
         if self.tool == Tool::Text {
-            self.paint_metrics(painter);
+            self.paint_metrics(painter, None);
             return false;
         }
         text.active_origin().is_some()
@@ -568,11 +572,58 @@ impl EditorWidget {
                         .draw();
                     return;
                 }
-                // The dots are the same for every pan offset, so they are built once for
-                // a zoom and canvas size and then only moved.
+                // The dots are periodic, so at normal/medium zooms paint one repeating
+                // supersampled tile instead of submitting tens of thousands of cubic curves
+                // to Vello on every drag frame. At extreme zooms, fall back to a cached path.
                 let [scale_x, _, _, scale_y, origin_x, origin_y] = affine.as_coeffs();
                 let (period_x, period_y) = (spacing * scale_x.abs(), spacing * scale_y.abs());
-                let key: GridDotsKey = (
+                let rgba = color.to_rgba8();
+                let color_key = [rgba.r, rgba.g, rgba.b, rgba.a];
+                let tile_key = (
+                    period_x.to_bits(),
+                    period_y.to_bits(),
+                    size.to_bits(),
+                    skip_every,
+                    color_key,
+                );
+                let mut cache = self.grid_dots.borrow_mut();
+                let slot = &mut cache[usize::from(skip_every > 0)];
+                let tile_hit = matches!(
+                    slot.as_ref(),
+                    Some(GridDotsCache::Tile { key, .. }) if *key == tile_key
+                );
+                if !tile_hit
+                    && let Some((image, sx, sy)) =
+                        grid_dots_tile(period_x, period_y, size, skip_every, color)
+                {
+                    *slot = Some(GridDotsCache::Tile {
+                        key: tile_key,
+                        image,
+                        scale_x: sx,
+                        scale_y: sy,
+                    });
+                }
+                if let Some(GridDotsCache::Tile {
+                    key,
+                    image,
+                    scale_x: sx,
+                    scale_y: sy,
+                }) = slot.as_ref()
+                    && *key == tile_key
+                {
+                    let brush = masonry::peniko::ImageBrush::new(image.clone())
+                        .with_extend(masonry::peniko::Extend::Repeat);
+                    let brush_transform = Affine::translate((
+                        origin_x - 0.5 * period_x,
+                        origin_y - 0.5 * period_y,
+                    )) * Affine::scale_non_uniform(*sx, *sy);
+                    painter
+                        .fill(self.size.to_rect(), &brush)
+                        .brush_transform(Some(brush_transform))
+                        .draw();
+                    return;
+                }
+                let path_key = (
                     period_x.to_bits(),
                     period_y.to_bits(),
                     size.to_bits(),
@@ -580,9 +631,11 @@ impl EditorWidget {
                     self.size.height.to_bits(),
                     skip_every,
                 );
-                let mut cache = self.grid_dots.borrow_mut();
-                let slot = &mut cache[usize::from(skip_every > 0)];
-                if slot.as_ref().is_none_or(|(built, _)| *built != key) {
+                let path_hit = matches!(
+                    slot.as_ref(),
+                    Some(GridDotsCache::Path { key, .. }) if *key == path_key
+                );
+                if !path_hit {
                     let field = grid_dots_field(
                         period_x,
                         period_y,
@@ -591,15 +644,18 @@ impl EditorWidget {
                         self.size.height,
                         skip_every,
                     );
-                    *slot = Some((key, field));
+                    *slot = Some(GridDotsCache::Path {
+                        key: path_key,
+                        field,
+                    });
                 }
-                if let Some((_, field)) = slot {
+                if let Some(GridDotsCache::Path { field, .. }) = slot.as_ref() {
                     let offset = (
                         grid_dots_offset(origin_x, period_x, skip_every),
                         grid_dots_offset(origin_y, period_y, skip_every),
                     );
                     painter
-                        .fill(&*field, color)
+                        .fill(field, color)
                         .transform(Affine::translate(offset))
                         .draw();
                 }
@@ -846,16 +902,31 @@ impl EditorWidget {
         }
     }
 
-    pub(super) fn comb_samples(&mut self) -> Vec<Vec<CombSample>> {
-        use runebender::analysis::curve::{CurvatureProfile, cubics_from_layer};
-
+    fn sync_curve_cache(&mut self) -> bool {
         let Some(layer) = self.session.current_layer() else {
-            return Vec::new();
+            return false;
         };
-        let curves = cubics_from_layer(layer);
+        let curves = runebender::analysis::curve::cubics_from_layer(layer);
         if self.comb.curves != curves {
-            self.comb.profile = CurvatureProfile::new(&curves);
             self.comb.curves = curves;
+            self.comb.profile_current = false;
+            self.comb.continuity_current = false;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn comb_samples(&mut self) -> Vec<Vec<CombSample>> {
+        self.comb_samples_in(None)
+    }
+
+    fn comb_samples_in(&mut self, visible: Option<Rect>) -> Vec<Vec<CombSample>> {
+        if !self.sync_curve_cache() {
+            return Vec::new();
+        }
+        if !self.comb.profile_current {
+            self.comb.profile.update(&self.comb.curves);
+            self.comb.profile_current = true;
         }
         let profile = &self.comb.profile;
         // Keep the scale steady through a drag, even if its peak moves.
@@ -863,21 +934,28 @@ impl EditorWidget {
         if reference > 0. {
             self.comb.reference = Some(reference);
         }
-        profile.comb(
+        profile.comb_in_rect(
             self.session.viewport.zoom,
             reference,
             false,
             self.view.comb_flipped,
+            visible,
         )
     }
 
     /// Draw above the ink and heat field so both sides remain visible.
     fn paint_curvature_comb(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         if self.view.comb {
-            let strips = self.comb_samples();
+            let visible = (self.size.width > 0.0 && self.size.height > 0.0)
+                .then(|| affine.inverse().transform_rect_bbox(self.size.to_rect()));
+            let strips = self.comb_samples_in(visible);
             let Some(maxk) = self.comb.reference else {
                 return;
             };
+            // Quantize the comb fill ramp into 32 color buckets so Vello draws at most 32
+            // batched fill paths instead of 1,400+ individual quad paths per frame.
+            const BUCKETS: usize = 32;
+            let mut buckets: [Option<kurbo::BezPath>; BUCKETS] = [const { None }; BUCKETS];
             // Follow the tooth tips within each strip. The glyph outline supplies the base.
             let mut edges = kurbo::BezPath::new();
             for strip in strips {
@@ -886,20 +964,36 @@ impl EditorWidget {
                 };
                 edges.move_to(affine * first.outer);
                 for pair in strip.windows(2) {
-                    let mut quad = kurbo::BezPath::new();
-                    quad.move_to(affine * pair[0].on);
-                    quad.line_to(affine * pair[1].on);
-                    quad.line_to(affine * pair[1].outer);
-                    quad.line_to(affine * pair[0].outer);
-                    quad.close_path();
                     let k = (pair[0].kappa.abs() + pair[1].kappa.abs()) * 0.5 / maxk;
                     // Reserve pink for peaks and spread the lower half across blue.
-                    painter.fill(&quad, pal.comb_fill(k * k)).draw();
-                    edges.line_to(affine * pair[1].outer);
+                    let t = (k * k).clamp(0.0, 1.0);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "t is clamped to [0.0, 1.0] and scaled into 0..BUCKETS"
+                    )]
+                    let bucket = ((t * (BUCKETS - 1) as f64).round() as usize).min(BUCKETS - 1);
+                    let path = buckets[bucket].get_or_insert_with(kurbo::BezPath::new);
+                    let on0 = affine * pair[0].on;
+                    let on1 = affine * pair[1].on;
+                    let out1 = affine * pair[1].outer;
+                    let out0 = affine * pair[0].outer;
+                    path.move_to(on0);
+                    path.line_to(on1);
+                    path.line_to(out1);
+                    path.line_to(out0);
+                    path.close_path();
+                    edges.line_to(out1);
                 }
                 for sample in strip {
                     edges.move_to(affine * sample.on);
                     edges.line_to(affine * sample.outer);
+                }
+            }
+            for (index, bucket) in buckets.into_iter().enumerate() {
+                if let Some(path) = bucket {
+                    let t = index as f64 / (BUCKETS - 1) as f64;
+                    painter.fill(&path, pal.comb_fill(t)).draw();
                 }
             }
             painter
@@ -909,24 +1003,38 @@ impl EditorWidget {
     }
 
     /// Paint the editable outline: its fill, the thickness field and its stroke.
-    fn paint_outline(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
+    /// Returns the combined design-space ink bounds for the floating metrics card.
+    fn paint_outline(
+        &mut self,
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        affine: Affine,
+    ) -> Option<Rect> {
         let ink_model = self.session.outline();
-        let outline = affine * ink_model.clone();
+        let mut ink_bounds = (!ink_model.elements().is_empty()).then(|| ink_model.bounding_box());
+        if !self.session.components.elements().is_empty() {
+            let comp_bounds = self.session.components.bounding_box();
+            ink_bounds = Some(match ink_bounds {
+                Some(bounds) => bounds.union(comp_bounds),
+                None => comp_bounds,
+            });
+        }
         // An open component keeps its tint, so it still reads as a component.
         let fill = if self.session.host.is_some() {
             pal.component_fill()
         } else {
             pal.outline_fill()
         };
-        painter.fill(&outline, fill).draw();
+        painter.fill(&ink_model, fill).transform(affine).draw();
         let probe = if self.view.thickness && self.interp.is_none() {
-            let mut ink = ink_model;
+            let mut ink = ink_model.clone();
             ink.extend(self.session.components.elements().iter().copied());
             self.paint_heat(painter, &ink, affine, true)
         } else {
             None
         };
         self.paint_curvature_comb(painter, pal, affine);
+        let outline = affine * ink_model;
         if self.session.has_live_strokes() {
             // Paint live stroke-expanded contours in the derived-geometry color so they
             // stay visually distinct from the real editable contours and centerlines.
@@ -966,18 +1074,38 @@ impl EditorWidget {
                 }
             }
         }
+        ink_bounds
     }
 
     /// Paint the handles and point markers of the open glyph and, for View > Components, of the other parts.
-    fn paint_points(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
+    fn paint_points(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         // Labeling reads the ink as a whole; points and handles would only hide it.
         let point_chrome = self.tool != Tool::Label;
         if point_chrome && self.view.components {
             self.paint_part_points(painter, self.sort_affine());
         }
         if point_chrome {
+            let mut handles = kurbo::BezPath::new();
+            let handle_cull = (self.size.width > 0.0 && self.size.height > 0.0)
+                .then(|| self.size.to_rect().inflate(4.0, 4.0));
             for line in self.session.handle_lines() {
-                point_marker::paint_handle(painter, pal, affine * line);
+                let p0 = affine * line.p0;
+                let p1 = affine * line.p1;
+                if let Some(rect) = handle_cull
+                    && (p0.x.max(p1.x) < rect.x0
+                        || p0.x.min(p1.x) > rect.x1
+                        || p0.y.max(p1.y) < rect.y0
+                        || p0.y.min(p1.y) > rect.y1)
+                {
+                    continue;
+                }
+                handles.move_to(p0);
+                handles.line_to(p1);
+            }
+            if !handles.elements().is_empty() {
+                painter
+                    .stroke(&handles, &Stroke::new(pal.stroke), pal.handle_line)
+                    .draw();
             }
             self.paint_tunni_lines(painter, pal, affine);
         }
@@ -985,53 +1113,83 @@ impl EditorWidget {
         self.paint_colorize(painter, pal, affine);
         self.paint_measurements(painter, pal, affine);
         let widths = point_marker::widths(self.session.viewport.zoom);
-        if self.view.continuity {
-            for node in self.session.continuity() {
-                point_marker::paint_continuity(painter, pal, affine * node.at, widths, node.level);
+        let cull_rect = (self.size.width > 0.0 && self.size.height > 0.0).then(|| {
+            let margin =
+                (POINT_CURVE_RADIUS + POINT_SELECTED_GROW) * widths.scale + widths.halo + 8.0;
+            self.size.to_rect().inflate(margin, margin)
+        });
+        if self.view.continuity && self.sync_curve_cache() {
+            if !self.comb.continuity_current {
+                self.comb.continuity =
+                    runebender::analysis::curve::node_continuity(&self.comb.curves);
+                self.comb.continuity_current = true;
+            }
+            for node in &self.comb.continuity {
+                let at = affine * node.at;
+                if cull_rect.is_none_or(|rect| rect.contains(at)) {
+                    point_marker::paint_continuity(painter, pal, at, widths, node.level);
+                }
             }
         }
         let marker_scale = widths.scale;
         if point_chrome {
+            let inv_affine = affine.inverse();
             let start_markers = self.start_markers();
-            for (id, sp, on_curve, smooth, _) in self.screen_points() {
-                let selected = self.session.selection.contains(&id);
-                let kind = PointKind::of(on_curve, smooth);
-                let ink = kind.ink(pal, selected, pal.canvas);
-                let square = kind.is_square();
-                let r = (kind.radius() + if selected { POINT_SELECTED_GROW } else { 0.0 })
-                    * marker_scale;
-                let shape = start_markers
-                    .iter()
-                    .find(|(start_id, _, _)| *start_id == id)
-                    .and_then(|(_, from, to)| direction_marker_shape(*from, *to, r, smooth))
-                    .unwrap_or_else(|| point_marker_shape(sp, r, square));
-                point_marker::paint_ground(
-                    painter,
-                    &shape,
-                    ink.interior,
-                    point_marker::halo(pal),
-                    widths,
-                );
+            let Some(layer) = self.session.current_layer() else {
+                return;
+            };
+            for contour in layer.contours() {
+                for point in contour.points() {
+                    let sp = affine * point.position();
+                    if cull_rect.is_some_and(|rect| !rect.contains(sp)) {
+                        continue;
+                    }
+                    let id = point.id();
+                    let on_curve = point.point_type() != runebender::font::LayerPointType::OffCurve;
+                    let smooth = point.is_smooth();
+                    let selected = self.session.selection.contains(&id);
+                    let kind = PointKind::of(on_curve, smooth);
+                    let ink = kind.ink(pal, selected, pal.canvas);
+                    let square = kind.is_square();
+                    let r = (kind.radius() + if selected { POINT_SELECTED_GROW } else { 0.0 })
+                        * marker_scale;
+                    let shape = start_markers
+                        .iter()
+                        .find(|(start_id, _, _)| *start_id == id)
+                        .and_then(|(_, from, to)| direction_marker_shape(*from, *to, r, smooth))
+                        .unwrap_or_else(|| point_marker_shape(sp, r, square));
+                    point_marker::paint_ground(
+                        painter,
+                        &shape,
+                        ink.interior,
+                        point_marker::halo(pal),
+                        widths,
+                    );
 
-                self.paint_marker_grid(
-                    painter,
-                    affine,
-                    sp,
-                    r,
-                    if square {
-                        marks::GridWindow::Square
-                    } else {
-                        marks::GridWindow::Circle
-                    },
-                    ink.ring,
-                );
-                point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
+                    self.paint_marker_grid(
+                        painter,
+                        affine,
+                        inv_affine,
+                        sp,
+                        r,
+                        if square {
+                            marks::GridWindow::Square
+                        } else {
+                            marks::GridWindow::Circle
+                        },
+                        ink.ring,
+                    );
+                    point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
+                }
             }
             if self.view.continuity && !self.underlay.interpolation_kinks.is_empty() {
                 let kink_color = pal.role("continuityKink");
                 let ring_r = widths.scale * PointKind::Smooth.radius() + widths.ring * 2.0;
                 for &kink_pos in &self.underlay.interpolation_kinks {
                     let screen = affine * kink_pos;
+                    if cull_rect.is_some_and(|rect| !rect.contains(screen)) {
+                        continue;
+                    }
                     painter
                         .stroke(
                             Circle::new(screen, ring_r),
@@ -1086,6 +1244,7 @@ impl EditorWidget {
         &self,
         painter: &mut Painter<'_>,
         affine: Affine,
+        inv_affine: Affine,
         sp: Point,
         r: f64,
         window: marks::GridWindow,
@@ -1101,8 +1260,9 @@ impl EditorWidget {
             if alpha <= 0.0 {
                 continue;
             }
-            let marks = point_grid_marks(
+            let marks = marks::point_grid_marks_with_inv(
                 affine,
+                inv_affine,
                 sp,
                 r,
                 window,
@@ -1131,6 +1291,7 @@ impl EditorWidget {
         let Some(layer) = self.session.current_layer() else {
             return;
         };
+        let inv_affine = affine.inverse();
         for anchor in layer.anchors() {
             let p = affine * anchor.position();
             let selected = self.session.selected_anchors.contains(&anchor.id());
@@ -1141,7 +1302,15 @@ impl EditorWidget {
             let diamond = anchor_diamond(p, r);
             let halo = point_marker::halo(pal);
             point_marker::paint_ground(painter, &diamond, ink.interior, halo, widths);
-            self.paint_marker_grid(painter, affine, p, r, marks::GridWindow::Diamond, ink.ring);
+            self.paint_marker_grid(
+                painter,
+                affine,
+                inv_affine,
+                p,
+                r,
+                marks::GridWindow::Diamond,
+                ink.ring,
+            );
             point_marker::paint_ring(painter, &diamond, ink.ring, ink.separator, widths);
             if selected {
                 let size = pal.typography.body_size;

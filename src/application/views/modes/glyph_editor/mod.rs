@@ -27,10 +27,12 @@ pub(crate) use self::labels::label_colors;
 pub(crate) use self::view::{PlacedImage, Underlay, ViewOptions, editor};
 
 use self::marks::{
-    GridDotsKey, direction_marker_shape, grid_alphas, grid_dots_field, grid_dots_offset,
-    grid_index, horizontal_rule_rect, paint_metric_crosses, point_grid_marks, point_marker_shape,
+    GridDotsCache, direction_marker_shape, grid_alphas, grid_dots_field, grid_dots_offset,
+    grid_dots_tile, grid_index, horizontal_rule_rect, paint_metric_crosses, point_marker_shape,
     text_sort_metric_ys, vertical_rule_rect,
 };
+#[cfg(test)]
+use self::marks::point_grid_marks;
 use crate::application::controller::features::interpolation::{
     InterpolationCanvas, InterpolationEvent,
 };
@@ -311,8 +313,9 @@ pub(crate) struct EditorWidget {
     /// Geometry and reference for this layer while the comb is visible.
     comb: CombCache,
     /// The design grid's dots for the coarse and fine levels, kept between frames.
-    /// Each holds the dots for one zoom and canvas size; panning only moves them.
-    grid_dots: std::cell::RefCell<[Option<(GridDotsKey, kurbo::BezPath)>; 2]>,
+    /// Each holds a repeating tile (or fallback path at extreme zoom) for one zoom and color;
+    /// panning only moves it.
+    grid_dots: std::cell::RefCell<[Option<GridDotsCache>; 2]>,
     /// Space is held: pan while showing only the filled design.
     preview_mode: bool,
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
@@ -366,6 +369,8 @@ pub(crate) struct EditorWidget {
     cursor_visible: bool,
     /// Active visual alignment guides triggered during a smart-snap point drag.
     snap_guides: Vec<runebender::outline::point_ops::SnapGuide>,
+    /// Cached smart-snap targets for the active point drag so pointer moves do not rebuild them.
+    drag_snap_targets: Option<runebender::outline::point_ops::SmartSnapTargets>,
 }
 
 /// Which number in the metrics panel is being typed into.
@@ -617,6 +622,7 @@ impl Widget for EditorWidget {
         ) {
             self.hold_preview(false);
             self.snap_guides.clear();
+            self.drag_snap_targets = None;
         }
         if matches!(
             event,
@@ -785,10 +791,13 @@ impl Widget for EditorWidget {
 #[cfg(test)]
 mod tests;
 
-/// Reuse curve analysis across pans, zooms, and pointer movement.
+/// Reuse curve and continuity analysis across pans, zooms, and pointer movement.
 #[derive(Default)]
 struct CombCache {
     curves: Vec<Vec<runebender::analysis::curve::Cubic>>,
     profile: runebender::analysis::curve::CurvatureProfile,
+    profile_current: bool,
+    continuity: Vec<runebender::analysis::curve::NodeContinuity>,
+    continuity_current: bool,
     reference: Option<f64>,
 }

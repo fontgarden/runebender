@@ -949,6 +949,8 @@ fn dragging_cubic_curve_interior_reshapes_handles_and_keeps_endpoints_fixed() {
             "pressing a cubic curve interior starts a direct curve-reshape drag"
         );
     });
+    // Drain press/click Selection actions before checking drag moves.
+    while harness.pop_action::<EditorEvent>().is_some() {}
     harness.mouse_move(affine * (curve_mid + kurbo::Vec2::new(0.0, 30.0)));
     harness.edit_root_widget(|root| {
         let pts = root.widget.session.points();
@@ -971,6 +973,10 @@ fn dragging_cubic_curve_interior_reshapes_handles_and_keeps_endpoints_fixed() {
             "reshaped cubic passes through eval(t) + delta: {eval_mid:?}"
         );
     });
+    assert!(
+        harness.pop_action::<EditorEvent>().is_none(),
+        "direct curve-reshape drag moves must not emit per-move rebuild actions"
+    );
     harness.mouse_button_release(Some(PointerButton::Primary));
     harness.edit_root_widget(|root| {
         assert!(
@@ -982,4 +988,66 @@ fn dragging_cubic_curve_interior_reshapes_handles_and_keeps_endpoints_fixed() {
             "committing a curve reshape stages a canonical edit"
         );
     });
+    assert!(
+        matches!(
+            harness.pop_action::<EditorEvent>(),
+            Some((EditorEvent::Edited, _))
+        ),
+        "releasing a curve-reshape drag emits one Edited action"
+    );
+}
+
+#[test]
+fn maintain_g2_adjusts_opposite_handle_live_during_point_drag() {
+    use norad::PointType::{Curve, OffCurve};
+    use runebender::analysis::curve::{GLevel, cubics_from_layer, node_continuity};
+
+    let mut editor = widget();
+    editor.view.maintain_g2 = true;
+    editor.session = session_with(&[
+        (0.0, 0.0, Curve),
+        (0.0, 100.0, OffCurve),
+        (100.0, 200.0, OffCurve),
+        (200.0, 200.0, Curve),
+        (300.0, 200.0, OffCurve),
+        (400.0, 100.0, OffCurve),
+        (400.0, 0.0, Curve),
+        (400.0, -100.0, OffCurve),
+        (0.0, -100.0, OffCurve),
+    ]);
+    let smooth_id = editor.session.points()[3].id;
+    assert!(editor.session.toggle_smooth(smooth_id));
+    // Commit smooth toggle into a fresh base session.
+    let glyph = projected_glyph(&editor.session);
+    let mut font = norad::Font::new();
+    font.default_layer_mut().insert_glyph(glyph);
+    editor.session = Session::new(&font, "A").unwrap();
+    let outgoing_handle = editor.session.points()[4].point;
+    let incoming_before = editor.session.points()[2].point;
+
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (800, 720));
+    let affine = unit_zoom_affine(&mut harness);
+    harness.mouse_move(affine * outgoing_handle);
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    // Extend outgoing handle by +40 in X without releasing yet.
+    harness.mouse_move(affine * (outgoing_handle + kurbo::Vec2::new(40.0, 0.0)));
+    harness.edit_root_widget(|root| {
+        let pts = root.widget.session.points();
+        assert_ne!(
+            pts[2].point, incoming_before,
+            "opposite handle adjusts live during drag when Maintain G2 is enabled"
+        );
+        let cubics = cubics_from_layer(root.widget.session.current_layer().unwrap());
+        let join = node_continuity(&cubics)
+            .into_iter()
+            .find(|node| node.at.distance(Point::new(200.0, 200.0)) < 1e-3)
+            .expect("smooth join present");
+        assert!(
+            matches!(join.level, GLevel::G2 | GLevel::G3),
+            "expected live G2/G3 continuity during drag, got {:?}",
+            join.level
+        );
+    });
+    harness.mouse_button_release(Some(PointerButton::Primary));
 }

@@ -110,6 +110,7 @@ fn widget() -> EditorWidget {
         cursor_blink_elapsed_ns: 0,
         cursor_visible: true,
         snap_guides: Vec::new(),
+        drag_snap_targets: None,
     }
 }
 

@@ -336,6 +336,10 @@ struct Readouts {
     comparisons: Option<(ReadoutKey, HashMap<usize, GeometryComparison>)>,
     /// Counts of the glyphs that match a sidebar row, by the kind of row and its indexes.
     counts: Option<(ReadoutKey, RowCounts)>,
+    /// Cached winding mismatch description per glyph at one document state.
+    winding_mismatches: Option<(ReadoutKey, HashMap<String, Option<String>>)>,
+    /// Cached cross-master interpolation kink positions per glyph at one document state.
+    interpolation_kinks: Option<(ReadoutKey, HashMap<String, Vec<kurbo::Point>>)>,
 }
 
 type GroupIndex = [HashMap<String, Arc<str>>; 2];
@@ -1346,31 +1350,59 @@ impl FontModel {
         if self.master_count() < 2 {
             return None;
         }
+        let key = (self.project.document_revision(), self.active());
+        if let Some(cached) = self
+            .readouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .winding_mismatches
+            .as_ref()
+            .filter(|(built, _)| *built == key)
+            .and_then(|(_, map)| map.get(glyph).cloned())
+        {
+            return cached;
+        }
         let mut layers = self.project.document_sources().filter_map(|source| {
             self.project
                 .document_layer(glyph, &source.default_layer())
                 .map(|layer| (source.name(), layer))
         });
-        let (base, first) = layers.next()?;
-        for (other, second) in layers {
-            let flipped = runebender::font::contour_winding_mismatches(first, second);
-            if !flipped.is_empty() {
-                let list = flipped
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let noun = if flipped.len() == 1 {
-                    "contour"
-                } else {
-                    "contours"
-                };
-                return Some(format!(
-                    "{base} / {other} · reversed winding on {noun} {list}"
-                ));
+        let detail = layers.next().and_then(|(base, first)| {
+            for (other, second) in layers {
+                let flipped = runebender::font::contour_winding_mismatches(first, second);
+                if !flipped.is_empty() {
+                    let list = flipped
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let noun = if flipped.len() == 1 {
+                        "contour"
+                    } else {
+                        "contours"
+                    };
+                    return Some(format!(
+                        "{base} / {other} · reversed winding on {noun} {list}"
+                    ));
+                }
             }
+            None
+        });
+        let mut readouts = self
+            .readouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if readouts
+            .winding_mismatches
+            .as_ref()
+            .is_none_or(|(built, _)| *built != key)
+        {
+            readouts.winding_mismatches = Some((key, HashMap::new()));
         }
-        None
+        if let Some((_, map)) = readouts.winding_mismatches.as_mut() {
+            map.insert(glyph.to_owned(), detail.clone());
+        }
+        detail
     }
 
     /// Positions on the active master where a smooth node's handle ratio diverges enough from
@@ -1378,6 +1410,18 @@ impl FontModel {
     pub(crate) fn interpolation_kink_points(&self, glyph: &str) -> Vec<kurbo::Point> {
         if self.master_count() < 2 {
             return Vec::new();
+        }
+        let key = (self.project.document_revision(), self.active());
+        if let Some(cached) = self
+            .readouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .interpolation_kinks
+            .as_ref()
+            .filter(|(built, _)| *built == key)
+            .and_then(|(_, map)| map.get(glyph).cloned())
+        {
+            return cached;
         }
         let Some(active_source) = self.project.source_id(self.active()) else {
             return Vec::new();
@@ -1409,6 +1453,20 @@ impl FontModel {
                     points.push(kink.position);
                 }
             }
+        }
+        let mut readouts = self
+            .readouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if readouts
+            .interpolation_kinks
+            .as_ref()
+            .is_none_or(|(built, _)| *built != key)
+        {
+            readouts.interpolation_kinks = Some((key, HashMap::new()));
+        }
+        if let Some((_, map)) = readouts.interpolation_kinks.as_mut() {
+            map.insert(glyph.to_owned(), points.clone());
         }
         points
     }

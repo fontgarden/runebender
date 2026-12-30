@@ -446,7 +446,7 @@ impl EditorWidget {
         true
     }
 
-    pub(super) fn paint_metrics(&self, painter: &mut Painter<'_>) {
+    pub(super) fn paint_metrics(&self, painter: &mut Painter<'_>, ink_bounds: Option<Rect>) {
         let Some(card) = self.metrics_layout() else {
             return;
         };
@@ -542,7 +542,20 @@ impl EditorWidget {
             pal.text_muted,
             Anchor::Middle,
         );
-        let bearings = self.session.side_bearings();
+        let bearings = ink_bounds
+            .map(|bbox| {
+                let advance = self.session.advance();
+                runebender::analysis::measure::SideBearings {
+                    advance,
+                    lsb: runebender::outline::glyph_paths::round_units(bbox.x0),
+                    rsb: runebender::outline::glyph_paths::round_units(advance - bbox.x1),
+                    min_x: bbox.x0,
+                    max_x: bbox.x1,
+                    y_left: 0.0,
+                    y_right: 0.0,
+                }
+            })
+            .or_else(|| self.session.side_bearings());
         for (field, cell) in card.fields(pairs) {
             // Single-point bounds have no editable size. Use that space for the handle offset.
             let offset = match (field, delta) {

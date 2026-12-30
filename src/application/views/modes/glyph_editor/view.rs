@@ -268,6 +268,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             cursor_blink_elapsed_ns: 0,
             cursor_visible: true,
             snap_guides: Vec::new(),
+            drag_snap_targets: None,
         };
         let pod = ctx.with_action_widget(|ctx| ctx.create_pod(widget));
         *self
@@ -330,6 +331,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 element.widget.ai_hover = None;
                 element.widget.ai_ghost = None;
                 element.widget.snap_guides.clear();
+                element.widget.drag_snap_targets = None;
             }
             if matches!(element.widget.field, Some(MetricField::Coord(_)))
                 && self.session.selection != element.widget.session.selection
@@ -374,6 +376,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         if self.tool != prev.tool {
             element.widget.hoi_drag = None;
             element.widget.snap_guides.clear();
+            element.widget.drag_snap_targets = None;
             element.widget.tool = self.tool;
             element.widget.cursor_blink_elapsed_ns = 0;
             element.widget.cursor_visible = true;
@@ -448,6 +451,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             element.widget.read_only_instance = self.read_only_instance;
             element.widget.drag = Drag::None;
             element.widget.snap_guides.clear();
+            element.widget.drag_snap_targets = None;
             dirty = true;
         }
         if !interp_eq(&self.interp, &prev.interp) {

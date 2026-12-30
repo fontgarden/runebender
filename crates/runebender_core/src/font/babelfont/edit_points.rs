@@ -99,42 +99,75 @@ impl LayerEditDraft {
         if selected.is_empty() {
             return Ok(false);
         }
-        // One pass over the layer, not one scan for each point: a pointer move with every
-        // point selected otherwise costs the square of the point count.
-        let present: HashSet<_> = self
-            .layer
-            .paths()
-            .flat_map(|path| &path.nodes)
-            .filter_map(|node| read_id(&node.format_specific))
-            .collect();
-        for id in selected {
-            if !present.contains(&id.0) {
-                return Err(DocumentEditError::MissingPoint(*id));
+        // Validate point identities in one pass without allocating a HashSet for small drags.
+        if selected.len() <= 4 && originals.len() <= 8 {
+            let mut found_selected = [false; 4];
+            let mut found_originals = [false; 8];
+            for (index, (_, position)) in originals.iter().enumerate() {
+                ensure_finite(&[position.x, position.y])?;
+                let _ = index;
             }
-        }
-        for (id, position) in originals {
-            if !present.contains(&id.0) {
-                return Err(DocumentEditError::MissingPoint(*id));
+            for node in self.layer.paths().flat_map(|path| &path.nodes) {
+                let Some(id) = read_id(&node.format_specific) else {
+                    continue;
+                };
+                for (i, wanted) in selected.iter().enumerate() {
+                    if wanted.0 == id {
+                        found_selected[i] = true;
+                    }
+                }
+                for (i, (wanted, _)) in originals.iter().enumerate() {
+                    if wanted.0 == id {
+                        found_originals[i] = true;
+                    }
+                }
             }
-            ensure_finite(&[position.x, position.y])?;
+            for (i, id) in selected.iter().enumerate() {
+                if !found_selected[i] {
+                    return Err(DocumentEditError::MissingPoint(*id));
+                }
+            }
+            for (i, (id, _)) in originals.iter().enumerate() {
+                if !found_originals[i] {
+                    return Err(DocumentEditError::MissingPoint(*id));
+                }
+            }
+        } else {
+            // One pass over the layer, not one scan for each point: a pointer move with every
+            // point selected otherwise costs the square of the point count.
+            let present: HashSet<_> = self
+                .layer
+                .paths()
+                .flat_map(|path| &path.nodes)
+                .filter_map(|node| read_id(&node.format_specific))
+                .collect();
+            for id in selected {
+                if !present.contains(&id.0) {
+                    return Err(DocumentEditError::MissingPoint(*id));
+                }
+            }
+            for (id, position) in originals {
+                if !present.contains(&id.0) {
+                    return Err(DocumentEditError::MissingPoint(*id));
+                }
+                ensure_finite(&[position.x, position.y])?;
+            }
         }
 
-        let selected: HashSet<_> = selected.iter().copied().collect();
-        let originals: HashMap<_, _> = originals.iter().copied().collect();
-        let mut replacements = HashMap::new();
-        for path in self.layer.paths() {
-            let ids: Vec<_> = path
-                .nodes
-                .iter()
-                .map(|node| {
-                    PointId(read_id(&node.format_specific).expect("canonical point identity"))
-                })
-                .collect();
-            let selected_indices: HashSet<_> = ids
-                .iter()
-                .enumerate()
-                .filter_map(|(index, id)| selected.contains(id).then_some(index))
-                .collect();
+        let selected_set: HashSet<_> = selected.iter().copied().collect();
+        let originals_map: HashMap<_, _> = originals.iter().copied().collect();
+        let mut updated_paths: Vec<(usize, Vec<(usize, kurbo::Point)>)> = Vec::new();
+        for (shape_index, shape) in self.layer.shapes.iter().enumerate() {
+            let Shape::Path(path) = shape else {
+                continue;
+            };
+            let mut selected_indices = HashSet::new();
+            for (index, node) in path.nodes.iter().enumerate() {
+                let id = PointId(read_id(&node.format_specific).expect("canonical point identity"));
+                if selected_set.contains(&id) {
+                    selected_indices.insert(index);
+                }
+            }
             if selected_indices.is_empty() {
                 continue;
             }
@@ -147,12 +180,21 @@ impl LayerEditDraft {
                     smooth: node.smooth,
                 })
                 .collect();
-            let path_originals: HashMap<usize, kurbo::Point> = ids
-                .iter()
-                .enumerate()
-                .filter_map(|(index, id)| originals.get(id).copied().map(|point| (index, point)))
-                .collect();
-            if !originals.is_empty() {
+            let path_originals: HashMap<usize, kurbo::Point> = if originals_map.is_empty() {
+                HashMap::new()
+            } else {
+                path.nodes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, node)| {
+                        let id = PointId(
+                            read_id(&node.format_specific).expect("canonical point identity"),
+                        );
+                        originals_map.get(&id).copied().map(|point| (index, point))
+                    })
+                    .collect()
+            };
+            if !originals_map.is_empty() {
                 for index in crate::outline::point_ops::affected_indices(
                     &states,
                     &selected_indices,
@@ -160,11 +202,15 @@ impl LayerEditDraft {
                     independent,
                 ) {
                     if !path_originals.contains_key(&index) {
-                        return Err(DocumentEditError::MissingDragOrigin(ids[index]));
+                        let id = PointId(
+                            read_id(&path.nodes[index].format_specific)
+                                .expect("canonical point identity"),
+                        );
+                        return Err(DocumentEditError::MissingDragOrigin(id));
                     }
                 }
             }
-            for (index, position) in crate::outline::point_ops::translated_positions(
+            let moves = crate::outline::point_ops::translated_positions(
                 &states,
                 &selected_indices,
                 &path_originals,
@@ -172,25 +218,23 @@ impl LayerEditDraft {
                 path.closed,
                 independent,
                 self.grid_spacing,
-            ) {
+            );
+            for &(_, position) in &moves {
                 ensure_finite(&[position.x, position.y])?;
-                replacements.insert(ids[index].0, position);
+            }
+            if !moves.is_empty() {
+                updated_paths.push((shape_index, moves));
             }
         }
-        if replacements.is_empty() {
+        if updated_paths.is_empty() {
             return Ok(false);
         }
-        for node in self
-            .layer
-            .shapes
-            .iter_mut()
-            .filter_map(Shape::as_path_mut)
-            .flat_map(|path| &mut path.nodes)
-        {
-            let id = read_id(&node.format_specific).expect("canonical point identity");
-            if let Some(position) = replacements.get(&id) {
-                node.x = position.x;
-                node.y = position.y;
+        for (shape_index, moves) in updated_paths {
+            if let Shape::Path(path) = &mut self.layer.shapes[shape_index] {
+                for (index, position) in moves {
+                    path.nodes[index].x = position.x;
+                    path.nodes[index].y = position.y;
+                }
             }
         }
         Ok(true)

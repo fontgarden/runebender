@@ -20,11 +20,13 @@ pub(crate) struct Feature {
 }
 
 /// One regular span. Keep both endpoints even when two spans share a node.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Span {
     cubic: Cubic,
+    bbox: kurbo::Rect,
     length: [f64; STEPS + 1],
     critical: Vec<f64>,
+    features: Vec<Feature>,
 }
 
 /// Geometry shared by the canvas, proof renderer and glyph analysis.
@@ -138,10 +140,16 @@ impl Span {
             length[i] = length[i - 1] + pt.distance(prev);
             prev = pt;
         }
+        let min_x = cubic.p0.x.min(cubic.p1.x).min(cubic.p2.x).min(cubic.p3.x);
+        let max_x = cubic.p0.x.max(cubic.p1.x).max(cubic.p2.x).max(cubic.p3.x);
+        let min_y = cubic.p0.y.min(cubic.p1.y).min(cubic.p2.y).min(cubic.p3.y);
+        let max_y = cubic.p0.y.max(cubic.p1.y).max(cubic.p2.y).max(cubic.p3.y);
         Some(Self {
             cubic,
+            bbox: kurbo::Rect::new(min_x, min_y, max_x, max_y),
             length,
             critical,
+            features: Vec::new(),
         })
     }
 
@@ -163,13 +171,33 @@ impl CurvatureProfile {
     /// Analyze each direct curve, preserving contour and segment order.
     pub fn new(contours: &[Vec<Cubic>]) -> Self {
         let mut profile = Self::default();
+        profile.update(contours);
+        profile
+    }
+
+    /// Incrementally update the profile for `contours`, reusing previously solved spans for
+    /// unchanged cubics so dragging one handle only re-solves the affected segments.
+    pub fn update(&mut self, contours: &[Vec<Cubic>]) {
+        let mut previous = std::mem::take(&mut self.spans);
+        self.features.clear();
         for (contour, segments) in contours.iter().enumerate() {
             for (segment, &cubic) in segments.iter().enumerate() {
                 if cubic.straight {
                     continue;
                 }
-                if let Some(span) = Span::new(cubic, |kind, t, kappa| {
-                    profile.features.push(Feature {
+                if let Some(pos) = previous.iter().position(|span| span.cubic == cubic) {
+                    let mut span = previous.swap_remove(pos);
+                    for feature in &mut span.features {
+                        feature.contour = contour;
+                        feature.segment = segment;
+                    }
+                    self.features.extend_from_slice(&span.features);
+                    self.spans.push(span);
+                    continue;
+                }
+                let mut span_features = Vec::new();
+                if let Some(mut span) = Span::new(cubic, |kind, t, kappa| {
+                    span_features.push(Feature {
                         kind,
                         contour,
                         segment,
@@ -178,11 +206,14 @@ impl CurvatureProfile {
                         kappa,
                     });
                 }) {
-                    profile.spans.push(span);
+                    self.features.extend_from_slice(&span_features);
+                    span.features = span_features;
+                    self.spans.push(span);
+                } else {
+                    self.features.extend(span_features);
                 }
             }
         }
-        profile
     }
 
     pub(crate) fn peak(&self) -> Option<&Feature> {
@@ -229,12 +260,35 @@ impl CurvatureProfile {
         signed: bool,
         flipped: bool,
     ) -> Vec<Vec<CombSample>> {
+        self.comb_in_rect(zoom, reference, signed, flipped, None)
+    }
+
+    /// Same as [`Self::comb`], skipping spans whose expanded control-polygon bounds do not
+    /// intersect `visible` (in design space).
+    pub fn comb_in_rect(
+        &self,
+        zoom: f64,
+        reference: f64,
+        signed: bool,
+        flipped: bool,
+        visible: Option<kurbo::Rect>,
+    ) -> Vec<Vec<CombSample>> {
         if reference <= 0. || zoom <= 0. {
             return vec![];
         }
         let unit = if flipped { -20. } else { 20. } / zoom;
+        // Max tooth height is `< 2 * |unit| = 40 / zoom`.
+        let cull_rect = visible.map(|rect| rect.inflate(42.0 / zoom, 42.0 / zoom));
         self.spans
             .iter()
+            .filter(|span| {
+                cull_rect.is_none_or(|rect| {
+                    span.bbox.x1 >= rect.x0
+                        && span.bbox.x0 <= rect.x1
+                        && span.bbox.y1 >= rect.y0
+                        && span.bbox.y0 <= rect.y1
+                })
+            })
             .map(|span| {
                 #[expect(
                     clippy::cast_possible_truncation,

@@ -20,6 +20,7 @@ struct Backdrop {
     window: Retained<NSWindow>,
     content: Retained<NSView>,
     effect: Retained<NSVisualEffectView>,
+    applied_style: BackdropStyle,
 }
 
 thread_local! {
@@ -111,8 +112,11 @@ pub(crate) fn set_backdrop(style: BackdropStyle) {
         if !enabled {
             return;
         }
-        if let Some(backdrop) = state.as_ref() {
-            apply_backdrop_style(&backdrop.effect, style);
+        if let Some(backdrop) = state.as_mut() {
+            if backdrop.applied_style != style {
+                apply_backdrop_style(&backdrop.effect, style);
+                backdrop.applied_style = style;
+            }
             // Full-screen transitions can move the content into a new native parent.
             if let Some(parent) = backdrop_parent(&backdrop.window, &backdrop.content) {
                 if !parent.subviews().containsObject(&backdrop.effect) {
@@ -123,7 +127,10 @@ pub(crate) fn set_backdrop(style: BackdropStyle) {
                         Some(&backdrop.content),
                     );
                 }
-                backdrop.effect.setFrame(backdrop.content.frame());
+                let frame = backdrop.content.frame();
+                if backdrop.effect.frame() != frame {
+                    backdrop.effect.setFrame(frame);
+                }
             }
             return;
         }
@@ -167,6 +174,7 @@ pub(crate) fn set_backdrop(style: BackdropStyle) {
             window,
             content,
             effect,
+            applied_style: style,
         });
     });
 }

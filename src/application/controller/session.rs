@@ -1631,25 +1631,47 @@ impl Session {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for hit in runebender::outline::segment_ops::ordinary_layer_segments(layer) {
-            if let (
-                DocumentSegmentEndpoint::Point(p0_id),
-                DocumentSegmentEndpoint::Point(p3_id),
-                [c1_id, c2_id],
-                kurbo::PathSeg::Cubic(cubic),
-            ) = (hit.start, hit.end, hit.controls.as_slice(), hit.seg)
-                && [p0_id, *c1_id, *c2_id, p3_id]
-                    .iter()
-                    .any(|id| self.selection.contains(id))
+        for contour in layer.contours() {
+            if contour.is_hyper() {
+                continue;
+            }
+            if !contour
+                .points()
+                .any(|point| self.selection.contains(&point.id()))
             {
-                out.push(CubicSegmentInfo {
-                    p0: cubic.p0,
-                    c1_id: *c1_id,
-                    c1: cubic.p1,
-                    c2_id: *c2_id,
-                    c2: cubic.p2,
-                    p3: cubic.p3,
-                });
+                continue;
+            }
+            let points: Vec<_> = contour.points().collect();
+            let n = points.len();
+            if n < 4 {
+                continue;
+            }
+            let closed = contour.is_closed();
+            let last_start = if closed { n } else { n - 3 };
+            for i in 0..last_start {
+                let p0 = points[i];
+                if p0.point_type() == LayerPointType::OffCurve {
+                    continue;
+                }
+                let c1 = points[(i + 1) % n];
+                let c2 = points[(i + 2) % n];
+                let p3 = points[(i + 3) % n];
+                if c1.point_type() == LayerPointType::OffCurve
+                    && c2.point_type() == LayerPointType::OffCurve
+                    && p3.point_type() == LayerPointType::Curve
+                    && [p0.id(), c1.id(), c2.id(), p3.id()]
+                        .iter()
+                        .any(|id| self.selection.contains(id))
+                {
+                    out.push(CubicSegmentInfo {
+                        p0: p0.position(),
+                        c1_id: c1.id(),
+                        c1: c1.position(),
+                        c2_id: c2.id(),
+                        c2: c2.position(),
+                        p3: p3.position(),
+                    });
+                }
             }
         }
         out
@@ -2911,15 +2933,6 @@ impl Session {
     pub(crate) fn delete_selected_anchor(&mut self) -> bool {
         self.selection.clear();
         self.delete_selected()
-    }
-
-    /// Continuity of every on-curve node: corner, kink, G1, G2, G3.
-    pub(crate) fn continuity(&self) -> Vec<runebender::analysis::curve::NodeContinuity> {
-        let Some(layer) = self.current_layer() else {
-            return Vec::new();
-        };
-        let cubics = runebender::analysis::curve::cubics_from_layer(layer);
-        runebender::analysis::curve::node_continuity(&cubics)
     }
 
     /// The outline split into strokes colored by segment length, the web
@@ -4483,6 +4496,11 @@ impl Workspace {
                             (self.session.selected_component, session.selected_component),
                         );
                     }
+                    if matches!(label, "remove image" | "set image")
+                        && let Some(source) = self.font.project.source_id(self.font.active())
+                    {
+                        self.font.project.prune_document_source_images(source);
+                    }
                     if !session.reload_from_project(&self.font.project, &address) {
                         self.note = "The committed glyph layer could not be reloaded".into();
                         session.sync_rejected = true;
@@ -4931,11 +4949,6 @@ impl Workspace {
     }
 
     pub(crate) fn finish_open_glyph_refresh(&mut self) {
-        // A picture placed to trace is a working reference: once no glyph places it, its file
-        // leaves the source.
-        if let Some(source) = self.font.project.source_id(self.font.active()) {
-            self.font.project.prune_document_source_images(source);
-        }
         self.refresh_cells_if_reshaped();
         self.modified = true;
         if !self.session.preserve_note {

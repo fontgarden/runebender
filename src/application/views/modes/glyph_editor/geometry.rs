@@ -28,11 +28,19 @@ impl EditorWidget {
     }
 
     pub(super) fn hit_point(&self, at: Point) -> Option<PointId> {
-        self.screen_points()
-            .into_iter()
-            .filter(|(_, sp, _, _, _)| sp.distance(at) <= HIT_RADIUS_PX)
-            .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
-            .map(|(id, _, _, _, _)| id)
+        let layer = self.session.current_layer()?;
+        let affine = self.glyph_affine();
+        let max_d2 = HIT_RADIUS_PX * HIT_RADIUS_PX;
+        let mut best: Option<(PointId, f64)> = None;
+        for contour in layer.contours() {
+            for point in contour.points() {
+                let d2 = (affine * point.position()).distance_squared(at);
+                if d2 <= max_d2 && best.is_none_or(|(_, best_d2)| d2 < best_d2) {
+                    best = Some((point.id(), d2));
+                }
+            }
+        }
+        best.map(|(id, _)| id)
     }
 
     /// The active sort's position in the composed line, or the origin when

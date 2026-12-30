@@ -316,6 +316,7 @@ parley.opt-level = 3
 peniko.opt-level = 3
 png.opt-level = 3
 read-fonts.opt-level = 3
+runebender_core.opt-level = 3
 skrifa.opt-level = 3
 vello.opt-level = 3
 vello_common.opt-level = 3
@@ -326,17 +327,21 @@ zune-jpeg.opt-level = 3
 # Optimized editor for repeated local runs, with a separate incremental build cache.
 [profile.local-release]
 inherits = "release"
+opt-level = 3
 lto = "off"
 codegen-units = 16
 incremental = true
 
-# Development builds: dependencies are optimized once and cached, and the workspace's own
-# crates stay unoptimized so UI/UX rebuilds stay fast while rendering stays responsive.
+# Development builds: dependencies and the core geometry engine are optimized so interactive
+# editing stays responsive while UI/UX rebuilds in the root crate stay fast.
 [profile.dev]
 opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.dev.package.runebender_core]
+opt-level = 2
 
 [lints]
 workspace = true
