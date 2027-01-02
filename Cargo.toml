@@ -99,10 +99,10 @@ web-time.workspace = true
 accesskit_consumer = { version = "=0.38.0", optional = true }
 imaging_vello_cpu = { version = "0.0.1", optional = true }
 # The Xilem fork includes the Metal alpha workaround for gfx-rs/wgpu#9922.
-masonry = { git = "https://github.com/eliheuer/xilem", rev = "35da3f4315afd4b5418f9b3d40eefb2afc6454cf", optional = true }
-masonry_winit = { git = "https://github.com/eliheuer/xilem", rev = "35da3f4315afd4b5418f9b3d40eefb2afc6454cf", optional = true }
+masonry = { git = "https://github.com/eliheuer/xilem", rev = "d673acb3850b49edb09e15ec29ec71ab2d22a091", optional = true }
+masonry_winit = { git = "https://github.com/eliheuer/xilem", rev = "d673acb3850b49edb09e15ec29ec71ab2d22a091", optional = true }
 winit = { version = "0.30", optional = true }
-xilem = { git = "https://github.com/eliheuer/xilem", rev = "35da3f4315afd4b5418f9b3d40eefb2afc6454cf", optional = true }
+xilem = { git = "https://github.com/eliheuer/xilem", rev = "d673acb3850b49edb09e15ec29ec71ab2d22a091", optional = true }
 
 # CLI and editor services (application feature)
 toml_edit = { version = "=0.20.2", optional = true }
@@ -142,7 +142,7 @@ process-wrap.workspace = true
 [dev-dependencies]
 norad.workspace = true
 wuff.workspace = true
-masonry_testing = { git = "https://github.com/eliheuer/xilem", rev = "35da3f4315afd4b5418f9b3d40eefb2afc6454cf" }
+masonry_testing = { git = "https://github.com/eliheuer/xilem", rev = "d673acb3850b49edb09e15ec29ec71ab2d22a091" }
 proptest.workspace = true
 syn = { version = "2.0.119", features = ["full", "visit"] }
 tempfile.workspace = true

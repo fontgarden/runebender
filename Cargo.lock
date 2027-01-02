@@ -3854,7 +3854,7 @@ dependencies = [
 [[package]]
 name = "linebender_include_doc_path"
 version = "0.1.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3966,7 +3966,7 @@ dependencies = [
 [[package]]
 name = "masonry"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "accesskit",
  "linebender_include_doc_path",
@@ -3980,7 +3980,7 @@ dependencies = [
 [[package]]
 name = "masonry_core"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "accesskit",
  "anymap3",
@@ -4007,7 +4007,7 @@ dependencies = [
 [[package]]
 name = "masonry_imaging"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "imaging",
  "imaging_vello",
@@ -4020,7 +4020,7 @@ dependencies = [
 [[package]]
 name = "masonry_testing"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "accesskit_consumer 0.35.0",
  "image",
@@ -4033,7 +4033,7 @@ dependencies = [
 [[package]]
 name = "masonry_winit"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "accesskit_winit",
  "copypasta",
@@ -7660,7 +7660,7 @@ dependencies = [
 [[package]]
 name = "tree_arena"
 version = "0.2.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "hashbrown 0.17.1",
 ]
@@ -9094,7 +9094,7 @@ checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 [[package]]
 name = "xilem"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "masonry",
  "masonry_winit",
@@ -9108,7 +9108,7 @@ dependencies = [
 [[package]]
 name = "xilem_core"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "anymore",
  "hashbrown 0.17.1",
@@ -9118,7 +9118,7 @@ dependencies = [
 [[package]]
 name = "xilem_masonry"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+source = "git+https://github.com/eliheuer/xilem?rev=d673acb3850b49edb09e15ec29ec71ab2d22a091#d673acb3850b49edb09e15ec29ec71ab2d22a091"
 dependencies = [
  "masonry",
  "smallvec",

@@ -197,6 +197,7 @@ pub(crate) fn run(
         inner: driver,
         theme: window_theme,
         applied: initial_theme,
+        last_window: None,
     };
     if let Some(target) = &options.frame_times {
         frame_times::enable(target);
@@ -383,6 +384,7 @@ struct WindowAppearanceDriver<D> {
     inner: D,
     theme: Rc<Cell<Theme>>,
     applied: Theme,
+    last_window: Option<WindowId>,
 }
 
 impl<D> WindowAppearanceDriver<D> {
@@ -403,6 +405,7 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
         widget_id: WidgetId,
         action: ErasedAction,
     ) {
+        self.last_window = Some(window_id);
         let started = frame_times::start();
         self.inner.on_action(window_id, ctx, widget_id, action);
         sync_focus_fallback(ctx.render_root(window_id));
@@ -416,6 +419,7 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
         ctx: &mut DriverCtx<'_>,
         action: ErasedAction,
     ) {
+        self.last_window = Some(window_id);
         let started = frame_times::start();
         self.inner.on_async_action(window_id, ctx, action);
         sync_focus_fallback(ctx.render_root(window_id));
@@ -436,6 +440,9 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
 
     fn on_close_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
         // Closing cannot change the palette and may remove the window.
+        if self.last_window == Some(window_id) {
+            self.last_window = None;
+        }
         self.inner.on_close_requested(window_id, ctx);
     }
 
@@ -449,7 +456,18 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
         path: std::path::PathBuf,
         ctx: &mut DriverCtx<'_>,
     ) {
+        self.last_window = Some(window_id);
         self.inner.on_file_dropped(window_id, path, ctx);
         self.sync_theme(window_id, ctx);
+    }
+
+    fn on_prepare_frame(&mut self, ctx: &mut DriverCtx<'_>) {
+        let started = frame_times::start();
+        self.inner.on_prepare_frame(ctx);
+        if let Some(window_id) = self.last_window {
+            sync_focus_fallback(ctx.render_root(window_id));
+            self.sync_theme(window_id, ctx);
+        }
+        frame_times::logic(started);
     }
 }
