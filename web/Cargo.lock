@@ -1870,6 +1870,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "linebender_include_doc_path"
+version = "0.1.0"
+source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1936,8 +1945,22 @@ version = "0.4.0"
 source = "git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf#0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf"
 dependencies = [
  "accesskit",
- "linebender_include_doc_path",
- "masonry_core",
+ "linebender_include_doc_path 0.1.0 (git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf)",
+ "masonry_core 0.4.0 (git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf)",
+ "resvg",
+ "smallvec",
+ "tracing",
+ "understory_virtual_list",
+]
+
+[[package]]
+name = "masonry"
+version = "0.4.0"
+source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+dependencies = [
+ "accesskit",
+ "linebender_include_doc_path 0.1.0 (git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf)",
+ "masonry_core 0.4.0 (git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf)",
  "resvg",
  "smallvec",
  "tracing",
@@ -1966,7 +1989,34 @@ dependencies = [
  "tracing-subscriber",
  "tracing-wasm",
  "tracing_android_trace",
- "tree_arena",
+ "tree_arena 0.2.0 (git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf)",
+ "ui-events",
+ "web-time",
+]
+
+[[package]]
+name = "masonry_core"
+version = "0.4.0"
+source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+dependencies = [
+ "accesskit",
+ "anymap3",
+ "anymore",
+ "console_error_panic_hook",
+ "cursor-icon",
+ "dpi",
+ "imaging",
+ "kurbo 0.13.1",
+ "parley",
+ "peniko",
+ "smallvec",
+ "time",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "tracing-wasm",
+ "tracing_android_trace",
+ "tree_arena 0.2.0 (git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf)",
  "ui-events",
  "web-time",
 ]
@@ -2869,7 +2919,7 @@ dependencies = [
  "imaging_vello_hybrid",
  "kurbo 0.13.1",
  "linesweeper",
- "masonry",
+ "masonry 0.4.0 (git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf)",
  "norad",
  "regex",
  "runebender",
@@ -2895,7 +2945,7 @@ dependencies = [
 name = "runebender-xilem-browser"
 version = "0.1.0"
 dependencies = [
- "masonry",
+ "masonry 0.4.0 (git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf)",
  "xilem_masonry",
 ]
 
@@ -3753,6 +3803,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree_arena"
+version = "0.2.0"
+source = "git+https://github.com/eliheuer/xilem?rev=35da3f4315afd4b5418f9b3d40eefb2afc6454cf#35da3f4315afd4b5418f9b3d40eefb2afc6454cf"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4546,7 +4604,7 @@ dependencies = [
 name = "xilem_masonry"
 version = "0.4.0"
 dependencies = [
- "masonry",
+ "masonry 0.4.0 (git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf)",
  "smallvec",
  "tokio",
  "tracing",
